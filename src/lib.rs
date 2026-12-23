@@ -7,7 +7,9 @@ pub mod protocol;
 pub mod tui;
 
 pub use error::{Error, Result};
-pub use hid::{DeviceCandidate, HidTransport, MockTransport};
+pub use hid::{
+    DeviceCandidate, HidTransport, MockTransport, KNOWN_VIDS, OK_HE_75_PID, OK_HE_75_VID,
+};
 pub use keyboard::Keyboard;
 
 use crate::hid::open_first;

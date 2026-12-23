@@ -5,7 +5,7 @@ use quackctl::config::{
     MacroFile, PerformanceFile,
 };
 use quackctl::daemon::{serve, state_from_config};
-use quackctl::hid::list_candidates;
+use quackctl::hid::{format_device_line, list_candidates, list_known_vid_interfaces};
 use quackctl::protocol::commands::{
     lighting_mode_name, parse_lighting_mode, LightingArea, MacroAction, Rgb,
 };
@@ -34,7 +34,12 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// List matching HID interfaces
-    Devices,
+    Devices {
+        /// Print every HID interface for known vendor IDs, including collections
+        /// that are not selected as the vendor control interface
+        #[arg(long, visible_alias = "verbose")]
+        all: bool,
+    },
     /// Show protocol, firmware, lighting, and profile status
     Info,
     /// Lighting controls
@@ -145,20 +150,30 @@ async fn main() -> Result<()> {
     let mock = cli.mock || app_cfg.device.mock;
 
     match cli.command {
-        Commands::Devices => {
+        Commands::Devices { all } => {
             if mock {
                 println!("mock\tMOCK:0000\tDucky OK-HE mock");
                 return Ok(());
             }
-            let devices = list_candidates()?;
-            if devices.is_empty() {
-                println!("No matching HID interfaces found.");
-            }
-            for d in devices {
-                println!(
-                    "{:04x}:{:04x}\tpage={:04x} usage={}\t{}\t{}",
-                    d.vendor_id, d.product_id, d.usage_page, d.usage, d.product, d.path
-                );
+            if all {
+                let devices = list_known_vid_interfaces()?;
+                if devices.is_empty() {
+                    println!("No HID interfaces found for known vendor IDs.");
+                }
+                for d in devices {
+                    println!("{}", format_device_line(&d, true));
+                }
+            } else {
+                let devices = list_candidates()?;
+                if devices.is_empty() {
+                    println!("No matching HID interfaces found.");
+                    println!(
+                        "If the keyboard is plugged in, run `quackctl devices --all` to dump VID, PID, interface, usage page, usage, path, and product for every interface of known vendor IDs."
+                    );
+                }
+                for d in devices {
+                    println!("{}", format_device_line(&d, false));
+                }
             }
         }
         Commands::Info => {
