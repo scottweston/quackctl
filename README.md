@@ -1,2 +1,190 @@
 # quackctl
-Control your  Ducky keyboard from the CLI, automate it via webhooks.
+
+Offline configuration and control for the **Ducky OK-HE-75** Hall-effect
+keyboard on Linux (x86_64). `quackctl` talks to the vendor HID interface used
+by [ok-he.duckyhub.io](https://ok-he.duckyhub.io/device), so you can change
+lighting, keymaps, macros, and actuation without the browser.
+
+The protocol notes live in [docs/protocol.md](docs/protocol.md). Several
+details still need a pass on real hardware; those items are listed there.
+
+## Features
+
+- HID protocol client with a mock transport for tests and `--mock`
+- CLI for device info, lighting, keymaps, macros, and Hall-effect settings
+- Interactive TUI (`quackctl tui`)
+- Webhook daemon (`quackctl daemon`) for Home Assistant
+- GitHub Actions CI and tagged amd64 Linux releases
+
+## Install
+
+### From a GitHub Release
+
+Download the `x86_64-unknown-linux-gnu` tarball from Releases, then:
+
+```bash
+tar -xzf quackctl-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 quackctl-v0.1.0-x86_64-unknown-linux-gnu/quackctl /usr/local/bin/
+```
+
+### From source
+
+```bash
+sudo apt-get install -y build-essential pkg-config libudev-dev
+cargo build --release
+sudo install -m 755 target/release/quackctl /usr/local/bin/
+```
+
+## Linux HID access (udev)
+
+The vendor interface is not available to unprivileged users by default.
+
+```bash
+sudo cp udev/99-ducky-ok-he.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+Unplug and replug the keyboard. Confirm the IDs with `lsusb` and
+`quackctl devices`. The official configurator filters vendor `0x1CA6` and
+usage page `0xFFB0` / `0xFF80`; the exact OK-HE-75 product ID is not labelled
+in the public JavaScript.
+
+## CLI
+
+```bash
+quackctl devices
+quackctl info
+quackctl lighting status
+quackctl lighting on
+quackctl lighting off
+quackctl lighting brightness 40
+quackctl lighting mode rainbow
+quackctl lighting speed 20
+quackctl lighting color '#3366FF'
+quackctl lighting sleep 5
+
+quackctl keymap dump --layer 0 --rows 6
+quackctl keymap set 1 0 4          # row 1, col 0 -> HID A
+quackctl keymap apply examples/keymap.toml
+
+quackctl macro dump 0
+quackctl macro apply examples/macro.toml
+
+quackctl perf get 1 0
+quackctl perf set 1 0 --actuation 1.5 --rapid-trigger --rt-press 0.3 --rt-release 0.3
+quackctl apply examples/lighting.toml
+```
+
+Use `--mock` (or `QUACKCTL_MOCK=1`) to exercise the CLI, TUI, and daemon
+without a keyboard attached.
+
+## TUI
+
+```bash
+quackctl tui
+# or, offline:
+quackctl --mock tui
+```
+
+| Key | Action |
+| --- | --- |
+| `Tab` / `Shift-Tab` | Switch panes |
+| Arrows | Move keymap / Hall-effect selection |
+| `o` / `f` | Lighting on / off |
+| `+` / `-` | Brightness |
+| `m` | Next lighting mode |
+| `r` | Rainbow mode |
+| `Enter` | Toggle fixed / rapid-trigger on the selected key |
+| `q` | Quit |
+
+## Daemon and Home Assistant
+
+Copy the example config and start the daemon:
+
+```bash
+mkdir -p ~/.config/quackctl
+cp examples/config.toml ~/.config/quackctl/config.toml
+# optional: set daemon.token
+quackctl daemon
+```
+
+Default bind address is `127.0.0.1:8787`. Override with `--bind` or the config
+file. If `token` is set, requests except `GET /health` need
+`Authorization: Bearer <token>`.
+
+### systemd user unit
+
+```bash
+mkdir -p ~/.local/bin ~/.config/systemd/user
+install -m 755 target/release/quackctl ~/.local/bin/quackctl
+cp systemd/quackctl.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now quackctl.service
+```
+
+### Endpoints
+
+| Method | Path | Body |
+| --- | --- | --- |
+| `GET` | `/health` | — |
+| `GET` | `/status` | — |
+| `POST` | `/lighting/on` | — |
+| `POST` | `/lighting/off` | — |
+| `POST` | `/lighting/brightness` | `{"brightness": 40}` |
+| `POST` | `/lighting/mode` | `{"mode": "rainbow"}` |
+| `POST` | `/lighting/speed` | `{"speed": 20}` |
+| `POST` | `/lighting/color` | `{"color": "#3366FF"}` |
+| `POST` | `/lighting` | any of `on`, `brightness`, `mode`, `speed`, `color` |
+
+### Home Assistant
+
+```yaml
+rest_command:
+  okhe_lights_off:
+    url: http://127.0.0.1:8787/lighting/off
+    method: POST
+    headers:
+      Authorization: Bearer YOUR_TOKEN
+  okhe_lights_on:
+    url: http://127.0.0.1:8787/lighting/on
+    method: POST
+    headers:
+      Authorization: Bearer YOUR_TOKEN
+  okhe_lights_night:
+    url: http://127.0.0.1:8787/lighting
+    method: POST
+    headers:
+      Authorization: Bearer YOUR_TOKEN
+      Content-Type: application/json
+    payload: '{"on": true, "brightness": 15, "mode": "static"}'
+
+automation:
+  - alias: OK-HE lights off at night
+    trigger:
+      - platform: time
+        at: "23:00:00"
+    action:
+      - service: rest_command.okhe_lights_off
+```
+
+If Home Assistant runs on another host, bind the daemon to a LAN address and
+keep the bearer token enabled.
+
+## Development
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+```
+
+`--mock` uses the same protocol encoder/decoder as the real HID path.
+
+## Hardware status
+
+This tree was built from the public configurator JavaScript. Lighting,
+keymap, macro, and rapid-trigger packets match that source, but they have
+**not** been confirmed on a physical OK-HE-75. See
+[docs/protocol.md](docs/protocol.md) for the capture checklist.

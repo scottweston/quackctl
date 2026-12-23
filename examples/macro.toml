@@ -1,0 +1,13 @@
+id = 0
+mode = 0
+repeat = 1
+
+[[actions]]
+press = true
+delay_ms = 10
+keycode = 4
+
+[[actions]]
+press = false
+delay_ms = 10
+keycode = 4

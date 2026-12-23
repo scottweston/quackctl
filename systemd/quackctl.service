@@ -1,0 +1,12 @@
+[Unit]
+Description=quackctl webhook daemon for Ducky OK-HE lighting
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/quackctl daemon --config %h/.config/quackctl/config.toml
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

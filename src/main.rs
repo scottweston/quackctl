@@ -1,0 +1,410 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use quackctl::config::{
+    load_app_config, load_full_config, parse_toml_file, FullConfig, KeymapConfig, LightingConfig,
+    MacroFile, PerformanceFile,
+};
+use quackctl::daemon::{serve, state_from_config};
+use quackctl::hid::list_candidates;
+use quackctl::protocol::commands::{
+    lighting_mode_name, parse_lighting_mode, LightingArea, MacroAction, Rgb,
+};
+use quackctl::{open_keyboard, Keyboard};
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "quackctl",
+    version,
+    about = "Offline control for the Ducky OK-HE-75"
+)]
+struct Cli {
+    /// Use the in-memory mock keyboard (no hardware required)
+    #[arg(long, global = true, env = "QUACKCTL_MOCK")]
+    mock: bool,
+
+    /// Optional config file (defaults to ~/.config/quackctl/config.toml)
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// List matching HID interfaces
+    Devices,
+    /// Show protocol, firmware, lighting, and profile status
+    Info,
+    /// Lighting controls
+    Lighting {
+        #[command(subcommand)]
+        command: LightingCmd,
+    },
+    /// Apply a keymap file (TOML or JSON)
+    Keymap {
+        #[command(subcommand)]
+        command: KeymapCmd,
+    },
+    /// Apply a macro file (TOML or JSON)
+    Macro {
+        #[command(subcommand)]
+        command: MacroCmd,
+    },
+    /// Hall-effect actuation / rapid trigger
+    Perf {
+        #[command(subcommand)]
+        command: PerfCmd,
+    },
+    /// Apply a combined config file
+    Apply { path: PathBuf },
+    /// Interactive terminal UI
+    Tui,
+    /// HTTP webhook daemon for Home Assistant
+    Daemon {
+        #[arg(long)]
+        bind: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum LightingCmd {
+    Status,
+    On,
+    Off,
+    Brightness { value: u8 },
+    Mode { value: String },
+    Speed { value: u8 },
+    Color { value: String },
+    Sleep { minutes: Option<u16> },
+}
+
+#[derive(Subcommand, Debug)]
+enum KeymapCmd {
+    Dump {
+        #[arg(long, default_value_t = 0)]
+        layer: u8,
+        #[arg(long, default_value_t = 6)]
+        rows: u8,
+    },
+    Apply {
+        path: PathBuf,
+    },
+    Set {
+        row: u8,
+        col: u8,
+        keycode: u16,
+        #[arg(long, default_value_t = 0)]
+        layer: u8,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum MacroCmd {
+    Dump { id: u8 },
+    Apply { path: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+enum PerfCmd {
+    Get {
+        row: u8,
+        col: u8,
+    },
+    Set {
+        row: u8,
+        col: u8,
+        #[arg(long)]
+        actuation: Option<f32>,
+        #[arg(long)]
+        rapid_trigger: bool,
+        #[arg(long)]
+        rt_press: Option<f32>,
+        #[arg(long)]
+        rt_release: Option<f32>,
+    },
+    Apply {
+        path: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let app_cfg = load_app_config(cli.config.as_deref()).unwrap_or_default();
+    let mock = cli.mock || app_cfg.device.mock;
+
+    match cli.command {
+        Commands::Devices => {
+            if mock {
+                println!("mock\tMOCK:0000\tDucky OK-HE mock");
+                return Ok(());
+            }
+            let devices = list_candidates()?;
+            if devices.is_empty() {
+                println!("No matching HID interfaces found.");
+            }
+            for d in devices {
+                println!(
+                    "{:04x}:{:04x}\tpage={:04x} usage={}\t{}\t{}",
+                    d.vendor_id, d.product_id, d.usage_page, d.usage, d.product, d.path
+                );
+            }
+        }
+        Commands::Info => {
+            let mut kb = open_keyboard(mock)?;
+            let status = kb.status()?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+        }
+        Commands::Lighting { command } => {
+            let mut kb = open_keyboard(mock)?;
+            handle_lighting(&mut kb, command)?;
+        }
+        Commands::Keymap { command } => {
+            let mut kb = open_keyboard(mock)?;
+            handle_keymap(&mut kb, command)?;
+        }
+        Commands::Macro { command } => {
+            let mut kb = open_keyboard(mock)?;
+            handle_macro(&mut kb, command)?;
+        }
+        Commands::Perf { command } => {
+            let mut kb = open_keyboard(mock)?;
+            handle_perf(&mut kb, command)?;
+        }
+        Commands::Apply { path } => {
+            let mut kb = open_keyboard(mock)?;
+            let cfg = load_full_config(&path)?;
+            apply_full(&mut kb, cfg)?;
+            println!("Applied {}", path.display());
+        }
+        Commands::Tui => {
+            let mut kb = open_keyboard(mock)?;
+            quackctl::tui::run(&mut kb)?;
+        }
+        Commands::Daemon { bind, token } => {
+            let mut daemon_cfg = app_cfg.daemon;
+            if let Some(bind) = bind {
+                daemon_cfg.bind = bind;
+            }
+            if let Some(token) = token {
+                daemon_cfg.token = Some(token);
+            }
+            let kb = open_keyboard(mock)?;
+            let state = state_from_config(kb, &daemon_cfg);
+            serve(state, &daemon_cfg.bind).await?;
+        }
+    }
+    Ok(())
+}
+
+fn handle_lighting(
+    kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>,
+    command: LightingCmd,
+) -> Result<()> {
+    match command {
+        LightingCmd::Status => {
+            let base = kb.lighting(LightingArea::Keyboard)?;
+            println!(
+                "on={} mode={} ({}) brightness={} speed={} color_index={}",
+                base.open,
+                base.mode,
+                lighting_mode_name(base.mode),
+                base.luminance,
+                base.speed,
+                base.select_static_color
+            );
+        }
+        LightingCmd::On => {
+            kb.set_lighting_open(true)?;
+            println!("lighting on");
+        }
+        LightingCmd::Off => {
+            kb.set_lighting_open(false)?;
+            println!("lighting off");
+        }
+        LightingCmd::Brightness { value } => {
+            kb.set_brightness(value)?;
+            println!("brightness {value}");
+        }
+        LightingCmd::Mode { value } => {
+            let mode = parse_lighting_mode(&value)?;
+            kb.set_lighting_mode(mode)?;
+            println!("mode {mode} ({})", lighting_mode_name(mode));
+        }
+        LightingCmd::Speed { value } => {
+            kb.set_lighting_speed(value)?;
+            println!("speed {value}");
+        }
+        LightingCmd::Color { value } => {
+            kb.set_color(Rgb::parse(&value)?)?;
+            println!("color {value}");
+        }
+        LightingCmd::Sleep { minutes } => {
+            if let Some(minutes) = minutes {
+                kb.set_sleep_minutes(minutes)?;
+                println!("sleep {minutes} min");
+            } else {
+                println!("sleep {} min", kb.sleep_minutes()?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_keymap(
+    kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>,
+    command: KeymapCmd,
+) -> Result<()> {
+    match command {
+        KeymapCmd::Dump { layer, rows } => {
+            let map = kb.keymap(layer, rows)?;
+            println!("{}", serde_json::to_string_pretty(&map)?);
+        }
+        KeymapCmd::Apply { path } => {
+            let cfg: KeymapConfig = if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                serde_json::from_str(&std::fs::read_to_string(&path)?)?
+            } else {
+                parse_toml_file(&path)?
+            };
+            for key in cfg.keys {
+                kb.set_key(cfg.layer, key.row, key.col, key.keycode)?;
+            }
+            println!("keymap applied");
+        }
+        KeymapCmd::Set {
+            row,
+            col,
+            keycode,
+            layer,
+        } => {
+            kb.set_key(layer, row, col, keycode)?;
+            println!("set layer {layer} {row},{col} -> {keycode:#06x}");
+        }
+    }
+    Ok(())
+}
+
+fn handle_macro(
+    kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>,
+    command: MacroCmd,
+) -> Result<()> {
+    match command {
+        MacroCmd::Dump { id } => {
+            let mode = kb.macro_mode(id)?;
+            let actions = kb.macro_actions(id)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "mode": mode,
+                    "actions": actions,
+                }))?
+            );
+        }
+        MacroCmd::Apply { path } => {
+            let cfg: MacroFile = if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                serde_json::from_str(&std::fs::read_to_string(&path)?)?
+            } else {
+                parse_toml_file(&path)?
+            };
+            let actions: Vec<MacroAction> = cfg.actions.iter().map(Into::into).collect();
+            kb.set_macro(cfg.id, &actions, cfg.mode, cfg.repeat)?;
+            println!("macro {} applied", cfg.id);
+        }
+    }
+    Ok(())
+}
+
+fn handle_perf(kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>, command: PerfCmd) -> Result<()> {
+    match command {
+        PerfCmd::Get { row, col } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&kb.performance(row, col)?)?
+            );
+        }
+        PerfCmd::Set {
+            row,
+            col,
+            actuation,
+            rapid_trigger,
+            rt_press,
+            rt_release,
+        } => {
+            let mut perf = kb.performance(row, col)?;
+            if let Some(actuation) = actuation {
+                perf.actuation_mm = actuation;
+            }
+            if rapid_trigger {
+                perf.mode = 1;
+            }
+            if let Some(rt_press) = rt_press {
+                perf.rt_press_mm = rt_press;
+            }
+            if let Some(rt_release) = rt_release {
+                perf.rt_release_mm = rt_release;
+            }
+            kb.set_performance(row, col, &perf)?;
+            println!("updated performance for {row},{col}");
+        }
+        PerfCmd::Apply { path } => {
+            let cfg: PerformanceFile = if path.extension().and_then(|s| s.to_str()) == Some("json")
+            {
+                serde_json::from_str(&std::fs::read_to_string(&path)?)?
+            } else {
+                parse_toml_file(&path)?
+            };
+            for key in cfg.keys {
+                kb.set_performance(key.row, key.col, &key.settings)?;
+            }
+            println!("performance applied");
+        }
+    }
+    Ok(())
+}
+
+fn apply_full(kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>, cfg: FullConfig) -> Result<()> {
+    if let Some(lighting) = cfg.lighting {
+        apply_lighting_file(kb, &lighting)?;
+    }
+    if let Some(keymap) = cfg.keymap {
+        for key in keymap.keys {
+            kb.set_key(keymap.layer, key.row, key.col, key.keycode)?;
+        }
+    }
+    if let Some(macros) = cfg.macros {
+        for mac in macros {
+            let actions: Vec<MacroAction> = mac.actions.iter().map(Into::into).collect();
+            kb.set_macro(mac.id, &actions, mac.mode, mac.repeat)?;
+        }
+    }
+    if let Some(perf) = cfg.performance {
+        for key in perf.keys {
+            kb.set_performance(key.row, key.col, &key.settings)?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_lighting_file(
+    kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>,
+    cfg: &LightingConfig,
+) -> Result<()> {
+    let current = kb.lighting(LightingArea::Keyboard)?;
+    let next = quackctl::config::apply_lighting_config(&current, cfg)?;
+    kb.set_lighting(&next)?;
+    if let Some(color) = quackctl::config::lighting_color(cfg)? {
+        kb.set_color(color)?;
+    }
+    Ok(())
+}

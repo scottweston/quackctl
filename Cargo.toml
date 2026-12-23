@@ -1,0 +1,35 @@
+[package]
+name = "quackctl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Offline configuration and control for the Ducky OK-HE-75 Hall-effect keyboard"
+readme = "README.md"
+repository = "https://github.com/scottweston/quackctl"
+keywords = ["ducky", "keyboard", "hid", "hall-effect", "home-assistant"]
+categories = ["command-line-utilities", "hardware-support"]
+
+[dependencies]
+anyhow = "1"
+axum = "0.7"
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = "0.28"
+dirs = "5"
+hidapi = { version = "2.6", default-features = false, features = ["linux-native"] }
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
