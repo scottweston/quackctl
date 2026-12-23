@@ -95,16 +95,29 @@ quackctl tui
 quackctl --mock tui
 ```
 
+The Keymap and Hall-effect panes draw the OK-HE-75 as a virtual 75% keyboard
+(function row, exploded navigation cluster, and volume knob). Geometry comes
+from the keyboard when `03 05` reports a complete map; otherwise the TUI uses
+the built-in layout reconstructed from the board photos and the official
+configurator.
+
 | Key | Action |
 | --- | --- |
 | `Tab` / `Shift-Tab` | Switch panes |
-| Arrows | Move keymap / Hall-effect selection |
+| Arrows | Move across the virtual keyboard |
+| `Enter` | Open the key inspector (hex keycode, human-readable name, matrix row/col, layer) |
+| `[` / `]` | Previous / next keymap layer |
+| Name or hex, then `Enter` | Remap the selected key (`A`, `Left Shift`, `Mute`, `Fn`, `0x0004`, …) |
+| `Esc` | Close the inspector and return to keyboard navigation |
+| `t` | Toggle fixed / rapid-trigger on the Hall-effect pane |
 | `o` / `f` | Lighting on / off |
 | `+` / `-` | Brightness |
 | `m` | Next lighting mode |
 | `r` | Rainbow mode |
-| `Enter` | Toggle fixed / rapid-trigger on the selected key |
 | `q` | Quit |
+
+If the terminal is smaller than 72×22, the TUI shows a resize notice instead of
+clipping the keyboard.
 
 ## Daemon and Home Assistant
 

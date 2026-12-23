@@ -3,6 +3,8 @@ pub mod daemon;
 pub mod error;
 pub mod hid;
 pub mod keyboard;
+pub mod keycode;
+pub mod layout;
 pub mod protocol;
 pub mod tui;
 

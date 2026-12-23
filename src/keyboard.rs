@@ -141,6 +141,18 @@ impl<T: HidTransport> Keyboard<T> {
         Ok(out)
     }
 
+    pub fn layout_style(&mut self, row: u8) -> Result<Vec<KeyStyle>> {
+        decode_layout_style(&self.request(encode_layout_style_get(row)?)?, row)
+    }
+
+    pub fn layout_styles(&mut self, rows: u8) -> Result<Vec<KeyStyle>> {
+        let mut keys = Vec::new();
+        for row in 0..rows {
+            keys.extend(self.layout_style(row)?);
+        }
+        Ok(keys)
+    }
+
     pub fn performance(&mut self, row: u8, col: u8) -> Result<Performance> {
         decode_performance(&self.request(encode_performance_get(row, col)?)?)
     }
