@@ -1,0 +1,7 @@
+[lighting]
+on = true
+brightness = 40
+mode = "rainbow"
+speed = 20
+color = "#3366FF"
+direction = "forward"
