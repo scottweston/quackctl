@@ -176,7 +176,7 @@ The matrix is addressed as **21 columns per row**.
 
 | Request | Meaning |
 | --- | --- |
-| `03 05 row` | physical geometry for one row. Each column is a `u16` LE at byte `3 + 2·col`: bits 15–11 = y, bits 10–4 = x, bits 3–0 = size code (`12` = knob). Byte 2 = `0xFF` ends the table |
+| `03 05 row` | physical geometry for one row. Each column is a `u16` LE at byte `3 + 2·col`: bits 15–11 = y, bits 10–4 = x, bits 3–0 = size code (`12` = knob). The official UI divides x and y by 4, so the firmware reports quarter-units. Byte 2 = `0xFF` ends the table |
 | `03 01 layer row` | 21 keycodes as `u16` LE starting at byte 4 |
 | `03 02 layer row <u16…>` | write a whole row |
 | `03 03 layer row col` | read one key |
@@ -193,9 +193,15 @@ Keycode map (from the UI table):
 - `0xF500`–`0xF50F` macros 0–15
 - values `4097`–`8191` encode modifier combos
 
-**Unverified:** the exact OK-HE-75 matrix row/column assignment. `quackctl`
-reads geometry from `03 05` when hardware is present and otherwise dumps raw
-row/col indices.
+The TUI draws a 75% virtual keyboard from `03 05` when the device returns a
+complete map. The built-in fallback follows the physical OK-HE-75: Esc, F1–F12,
+Del and the knob on the function row; Ins/End/PgUp/PgDn in the right-hand
+cluster; inverted-T arrows; ANSI modifiers and a 6.25u spacebar. Fallback
+matrix rows follow those six physical rows, with columns numbered left to
+right.
+
+**Unverified:** the exact OK-HE-75 matrix row/column assignment on hardware.
+`quackctl` prefers live `03 05` geometry when it is present.
 
 ## Performance / Hall-effect (category 4)
 
@@ -318,7 +324,7 @@ macros, and per-key actuation / rapid trigger.
 2. The vendor interface usage page and usage from the interface 2 report
    descriptor. Matching no longer requires `0xFFB0` / `0xFF80`.
 3. Whether input reports include a leading report ID on Linux hidraw.
-4. Matrix geometry and default keymap for the 75% layout.
+4. Confirm live `03 05` geometry and the default keymap against a physical OK-HE-75.
 5. Which lighting effect indices the OK-HE firmware actually implements.
 6. Whether writes persist without `02 02` SaveParam.
 7. Dual-lighting / side-bar support on this SKU.

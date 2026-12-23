@@ -240,12 +240,14 @@ pub struct MacroMode {
     pub mode: u8,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct KeyStyle {
     pub row: u8,
     pub col: u8,
-    pub x: u8,
-    pub y: u8,
+    /// Horizontal position in key units. Firmware reports quarter-units.
+    pub x: f32,
+    /// Vertical position in key units. Firmware reports quarter-units.
+    pub y: f32,
     pub size: u8,
 }
 
@@ -496,8 +498,8 @@ pub fn decode_layout_style(packet: &Packet, row: u8) -> Result<Vec<KeyStyle>> {
         keys.push(KeyStyle {
             row,
             col: col as u8,
-            y: ((packed >> 11) & 0x1F) as u8,
-            x: ((packed >> 4) & 0x7F) as u8,
+            y: ((packed >> 11) & 0x1F) as f32 / 4.0,
+            x: ((packed >> 4) & 0x7F) as f32 / 4.0,
             size: (packed & 0x0F) as u8,
         });
     }
@@ -827,5 +829,22 @@ mod tests {
         assert_eq!(parse_lighting_mode("rainbow").unwrap(), 14);
         assert_eq!(parse_lighting_mode("16").unwrap(), 16);
         assert!(parse_lighting_mode("nope").is_err());
+    }
+
+    #[test]
+    fn layout_style_uses_quarter_units() {
+        let mut packet = Packet::new();
+        packet.data[0] = CAT_LAYOUT;
+        packet.data[1] = LAYOUT_GET_STYLE;
+        // x=3.75u, y=5.25u, size 9 (6.25u spacebar) in quarter-units.
+        let packed: u16 = (21 << 11) | (15 << 4) | 9;
+        packet.data[3 + 3 * 2..3 + 3 * 2 + 2].copy_from_slice(&packed.to_le_bytes());
+        let keys = decode_layout_style(&packet, 5).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].row, 5);
+        assert_eq!(keys[0].col, 3);
+        assert!((keys[0].x - 3.75).abs() < f32::EPSILON);
+        assert!((keys[0].y - 5.25).abs() < f32::EPSILON);
+        assert_eq!(keys[0].size, 9);
     }
 }

@@ -1,5 +1,6 @@
 use super::transport::HidTransport;
 use crate::error::Result;
+use crate::layout::{default_keymap, pack_style, size_code_for_width, KeyboardLayout, MATRIX_ROWS};
 use crate::protocol::commands::*;
 use crate::protocol::packet::Packet;
 use crate::protocol::REPORT_LEN;
@@ -32,13 +33,11 @@ impl Default for MockTransport {
 
 impl MockTransport {
     pub fn new() -> Self {
-        let rows = 6;
+        let rows = MATRIX_ROWS as usize;
         let cols = MATRIX_COLS;
-        let mut keymap = vec![vec![0u16; cols]; rows];
-        // A tiny identifiable default: row 1 starts at HID A.
-        for (i, slot) in keymap[1].iter_mut().enumerate().take(12) {
-            *slot = 0x04 + i as u16;
-        }
+        let keymap = default_keymap();
+        debug_assert_eq!(keymap.len(), rows);
+        debug_assert_eq!(keymap[0].len(), cols);
         Self {
             protocol: ProtocolVersion {
                 main: 1,
@@ -260,15 +259,14 @@ impl MockTransport {
                 let mut p = Packet::new();
                 p.data[0] = CAT_LAYOUT;
                 p.data[1] = LAYOUT_GET_STYLE;
-                if row as usize >= self.keymap.len() {
+                if row >= MATRIX_ROWS {
                     p.data[2] = 0xFF;
                 } else {
-                    for (col, code) in self.keymap[row as usize].iter().enumerate() {
-                        if *code == 0 && col > 14 {
-                            continue;
-                        }
-                        let packed = ((row as u16) << 11) | ((col as u16) << 4) | 1;
-                        let off = 3 + col * 2;
+                    let layout = KeyboardLayout::ok_he_75();
+                    for key in layout.keys.iter().filter(|key| key.row == row) {
+                        let size = size_code_for_width(key.w, key.kind);
+                        let packed = pack_style(key.x, key.y, size);
+                        let off = 3 + key.col as usize * 2;
                         p.data[off..off + 2].copy_from_slice(&packed.to_le_bytes());
                     }
                 }
