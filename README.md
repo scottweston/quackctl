@@ -46,14 +46,22 @@ sudo udevadm trigger
 ```
 
 Unplug and replug the keyboard. Confirm the IDs with `lsusb` and
-`quackctl devices`. The official configurator filters vendor `0x1CA6` and
-usage page `0xFFB0` / `0xFF80`; the exact OK-HE-75 product ID is not labelled
-in the public JavaScript.
+`quackctl devices`. A physical OK-HE-75 enumerates as **`3233:2603`**
+(DuckyChannel VID `0x3233`, PID `0x2603`). The vendor HID collection is USB
+interface 2 (`hidraw` node reported as `USB HID ... Device`). If discovery
+still fails, run `quackctl devices --all` (or `--verbose`) to print VID, PID,
+interface number, usage page, usage, path, and product string for every
+interface of known vendor IDs.
+
+The official configurator filter list still names vendor `0x1CA6` and usage
+page `0xFFB0` / `0xFF80`; those IDs remain supported. Matching also accepts
+vendor-defined usage pages `>= 0xFF00`, and interface 2 on `3233:2603`.
 
 ## CLI
 
 ```bash
 quackctl devices
+quackctl devices --all
 quackctl info
 quackctl lighting status
 quackctl lighting on
@@ -184,7 +192,7 @@ cargo build --release
 
 ## Hardware status
 
-This tree was built from the public configurator JavaScript. Lighting,
-keymap, macro, and rapid-trigger packets match that source, but they have
-**not** been confirmed on a physical OK-HE-75. See
-[docs/protocol.md](docs/protocol.md) for the capture checklist.
+USB discovery is confirmed on a physical OK-HE-75 (`3233:2603`, vendor HID on
+interface 2). Lighting, keymap, macro, and rapid-trigger packets still match
+the public configurator JavaScript and have **not** been fully confirmed on
+hardware. See [docs/protocol.md](docs/protocol.md) for the capture checklist.

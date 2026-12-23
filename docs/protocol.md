@@ -2,8 +2,9 @@
 
 This document records the vendor HID protocol used by the official OK-HE
 configurator at [https://ok-he.duckyhub.io/device](https://ok-he.duckyhub.io/device).
-It was recovered from the public SPA JavaScript bundles. No physical keyboard
-was attached during this reverse-engineering pass.
+It was recovered from the public SPA JavaScript bundles. USB identification
+was later confirmed on a physical OK-HE-75 (`3233:2603`). Protocol payloads
+still need a full hardware pass.
 
 Sources inspected (2026-12-23):
 
@@ -40,19 +41,45 @@ list exported from `device.js` (`export { o as F, e as S }`). The app stores
 
 | Field | Value |
 | --- | --- |
-| Primary vendor ID | `7334` (`0x1CA6`) |
+| Hardware-confirmed OK-HE-75 IDs | VID `0x3233` (`12851`, DuckyChannel), PID `0x2603` (`9731`) |
+| Physical interfaces | USB interface 0: boot keyboard; interface 1: keyboard/mouse; **interface 2: vendor HID Device** (`hidraw`) |
+| Configurator primary vendor ID | `7334` (`0x1CA6`) |
 | Other vendor IDs in the same filter list | `0x38A6`, `0x1A86`, `0x391D`, `0x371C`, `0x3806`, `0x31E3` |
 | HID usage page | `65456` (`0xFFB0`); a few filters also use `65408` (`0xFF80`) |
 | HID usage | `1` |
 | HID service init | `usage: 1`, `usagePage: [65456, 65408]` |
 
-**Missing:** the public JS never labels a product ID as `OK-HE-75`. The filter
-list contains 226 unique VID/PID/usage tuples covering many OEM boards that
-share this configurator. `quackctl` therefore matches known vendor IDs plus
-usage page `0xFFB0` or `0xFF80`. After plugging in the keyboard, record:
+A second pass over the live bundles on 2026-12-23 searched every published
+`/js/*.js` file for hex and decimal forms of the hardware IDs (`0x3233`,
+`3233`, `12851`, `0x2603`, `2603`, `9731`). `device.js` still exports only
+the seven configurator vendor IDs above; decimal `12851` and `9731` are
+absent. The strings `3233` / `2603` / `9731` appear only as substrings of
+unrelated numeric constants in `index-CSDd6r4j.js`. Usage pages in the
+filter list remain `65456` and `65408` only. The public JS therefore does
+**not** list the physical OK-HE-75 IDs, which is why the first discovery
+pass missed `3233:2603`.
+
+Linux `dmesg` from a physical board:
+
+```
+usb 1-11.1: New USB device found, idVendor=3233, idProduct=2603
+hid-generic 0003:3233:2603.0011: ... Keyboard ... input0
+hid-generic 0003:3233:2603.0012: ... Keyboard ... input1
+hid-generic 0003:3233:2603.0013: hiddev97,hidraw5: USB HID v1.10 Device ... input2
+```
+
+`quackctl` matches known vendor IDs and then selects the vendor collection:
+usage page `0xFFB0` or `0xFF80`, any vendor-defined usage page `>= 0xFF00`,
+or USB interface 2 when the IDs are `3233:2603`. Boot keyboard/mouse
+interfaces are ignored. `quackctl devices --all` prints VID, PID, interface
+number, usage page, usage, path, and product string for every interface of
+known vendor IDs.
+
+After plugging in the keyboard, record:
 
 ```bash
 lsusb
+quackctl devices --all
 # then, for each hidraw node:
 cat /sys/class/hidraw/hidrawN/device/uevent
 ```
@@ -286,8 +313,10 @@ macros, and per-key actuation / rapid trigger.
 
 ## What still needs a physical keyboard or browser capture
 
-1. Exact OK-HE-75 USB PID (and whether a second PID is used for a bootloader).
-2. Confirmation that the vendor interface is usage page `0xFFB0` usage `1`.
+1. Whether a second PID is used for a bootloader. Application mode is
+   `3233:2603`.
+2. The vendor interface usage page and usage from the interface 2 report
+   descriptor. Matching no longer requires `0xFFB0` / `0xFF80`.
 3. Whether input reports include a leading report ID on Linux hidraw.
 4. Matrix geometry and default keymap for the 75% layout.
 5. Which lighting effect indices the OK-HE firmware actually implements.

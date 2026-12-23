@@ -1,7 +1,12 @@
 # Allow users in the plugdev group, and the active local session, to open the
 # Ducky OK-HE vendor HID interface without root.
-# VID 0x1CA6 is the vendor ID used by the official OK-HE WebHID configurator.
-# Confirm the product ID with `lsusb` and tighten this rule if desired.
+#
+# Hardware-confirmed OK-HE-75 IDs (Linux dmesg):
+#   VID 0x3233 (DuckyChannel), PID 0x2603, vendor HID on USB interface 2.
+# VID 0x1CA6 is the primary vendor ID in the official OK-HE WebHID configurator.
+
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3233", ATTRS{idProduct}=="2603", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="3233", ATTR{idProduct}=="2603", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1ca6", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="1ca6", MODE="0660", GROUP="plugdev", TAG+="uaccess"
