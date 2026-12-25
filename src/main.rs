@@ -7,7 +7,7 @@ use quackctl::config::{
 use quackctl::daemon::{serve, state_from_config};
 use quackctl::hid::{format_device_line, list_candidates, list_known_vid_interfaces};
 use quackctl::protocol::commands::{
-    lighting_mode_name, parse_lighting_mode, LightingArea, MacroAction, Rgb,
+    lighting_mode_name, parse_lighting_mode, LightingAreaStatus, LightingTarget, MacroAction, Rgb,
 };
 use quackctl::{open_keyboard, Keyboard};
 use std::path::PathBuf;
@@ -75,16 +75,50 @@ enum Commands {
     },
 }
 
+#[derive(clap::Args, Debug, Clone)]
+struct AreaArg {
+    /// Lighting area: `all` (default), index (`0`, `1`), or name (`main`, `decorative1`)
+    #[arg(long, short = 'a', default_value = "all")]
+    area: String,
+}
+
 #[derive(Subcommand, Debug)]
 enum LightingCmd {
-    Status,
-    On,
-    Off,
-    Brightness { value: u8 },
-    Mode { value: String },
-    Speed { value: u8 },
-    Color { value: String },
-    Sleep { minutes: Option<u16> },
+    Status {
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    On {
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    Off {
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    Brightness {
+        value: u8,
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    Mode {
+        value: String,
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    Speed {
+        value: u8,
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    Color {
+        value: String,
+        #[command(flatten)]
+        area: AreaArg,
+    },
+    Sleep {
+        minutes: Option<u16>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -223,47 +257,73 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn parse_area_arg(area: &AreaArg) -> Result<LightingTarget> {
+    LightingTarget::parse(&area.area).map_err(Into::into)
+}
+
+fn print_lighting_status(areas: &[LightingAreaStatus]) {
+    for area in areas {
+        let base = &area.lighting;
+        println!(
+            "{} ({}) index={} on={} mode={} ({}) brightness={} speed={} color_index={} size={}x{}",
+            area.name,
+            area.label,
+            area.index,
+            base.open,
+            base.mode,
+            lighting_mode_name(base.mode),
+            base.luminance,
+            base.speed,
+            base.select_static_color,
+            area.rows,
+            area.cols
+        );
+    }
+}
+
 fn handle_lighting(
     kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>,
     command: LightingCmd,
 ) -> Result<()> {
     match command {
-        LightingCmd::Status => {
-            let base = kb.lighting(LightingArea::Keyboard)?;
+        LightingCmd::Status { area } => {
+            let target = parse_area_arg(&area)?;
+            print_lighting_status(&kb.lighting_status(target)?);
+        }
+        LightingCmd::On { area } => {
+            let target = parse_area_arg(&area)?;
+            kb.set_lighting_open_on(target, true)?;
+            println!("lighting on ({})", target.as_arg());
+        }
+        LightingCmd::Off { area } => {
+            let target = parse_area_arg(&area)?;
+            kb.set_lighting_open_on(target, false)?;
+            println!("lighting off ({})", target.as_arg());
+        }
+        LightingCmd::Brightness { value, area } => {
+            let target = parse_area_arg(&area)?;
+            kb.set_brightness_on(target, value)?;
+            println!("brightness {value} ({})", target.as_arg());
+        }
+        LightingCmd::Mode { value, area } => {
+            let target = parse_area_arg(&area)?;
+            let mode = parse_lighting_mode(&value)?;
+            kb.set_lighting_mode_on(target, mode)?;
             println!(
-                "on={} mode={} ({}) brightness={} speed={} color_index={}",
-                base.open,
-                base.mode,
-                lighting_mode_name(base.mode),
-                base.luminance,
-                base.speed,
-                base.select_static_color
+                "mode {mode} ({}) ({})",
+                lighting_mode_name(mode),
+                target.as_arg()
             );
         }
-        LightingCmd::On => {
-            kb.set_lighting_open(true)?;
-            println!("lighting on");
+        LightingCmd::Speed { value, area } => {
+            let target = parse_area_arg(&area)?;
+            kb.set_lighting_speed_on(target, value)?;
+            println!("speed {value} ({})", target.as_arg());
         }
-        LightingCmd::Off => {
-            kb.set_lighting_open(false)?;
-            println!("lighting off");
-        }
-        LightingCmd::Brightness { value } => {
-            kb.set_brightness(value)?;
-            println!("brightness {value}");
-        }
-        LightingCmd::Mode { value } => {
-            let mode = parse_lighting_mode(&value)?;
-            kb.set_lighting_mode(mode)?;
-            println!("mode {mode} ({})", lighting_mode_name(mode));
-        }
-        LightingCmd::Speed { value } => {
-            kb.set_lighting_speed(value)?;
-            println!("speed {value}");
-        }
-        LightingCmd::Color { value } => {
-            kb.set_color(Rgb::parse(&value)?)?;
-            println!("color {value}");
+        LightingCmd::Color { value, area } => {
+            let target = parse_area_arg(&area)?;
+            kb.set_color_on(target, Rgb::parse(&value)?)?;
+            println!("color {value} ({})", target.as_arg());
         }
         LightingCmd::Sleep { minutes } => {
             if let Some(minutes) = minutes {
@@ -415,11 +475,18 @@ fn apply_lighting_file(
     kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>,
     cfg: &LightingConfig,
 ) -> Result<()> {
-    let current = kb.lighting(LightingArea::Keyboard)?;
-    let next = quackctl::config::apply_lighting_config(&current, cfg)?;
-    kb.set_lighting(&next)?;
+    let target = match &cfg.area {
+        Some(area) => LightingTarget::parse(area)?,
+        None => LightingTarget::All,
+    };
+    for area in kb.resolve_lighting_areas(target)? {
+        let current = kb.lighting(area)?;
+        let mut next = quackctl::config::apply_lighting_config(&current, cfg)?;
+        next.area = area.as_u8();
+        kb.set_lighting(&next)?;
+    }
     if let Some(color) = quackctl::config::lighting_color(cfg)? {
-        kb.set_color(color)?;
+        kb.set_color_on(target, color)?;
     }
     Ok(())
 }

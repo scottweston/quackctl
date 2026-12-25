@@ -1,4 +1,4 @@
-use super::packet::{mm_to_um, push_u16_le, um_to_mm, Packet};
+use super::packet::{mm_to_um, push_u16_le, um_to_mm, Packet, REPORT_LEN};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +106,9 @@ pub struct DeviceFeatures {
     pub knob: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub const MAX_LIGHTING_AREAS: u8 = 6;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum LightingArea {
     Keyboard = 0,
@@ -122,17 +124,141 @@ impl LightingArea {
         self as u8
     }
 
+    pub fn from_u8(index: u8) -> Result<Self> {
+        match index {
+            0 => Ok(Self::Keyboard),
+            1 => Ok(Self::Decorate1),
+            2 => Ok(Self::Decorate2),
+            3 => Ok(Self::Decorate3),
+            4 => Ok(Self::Decorate4),
+            5 => Ok(Self::Decorate5),
+            other => Err(Error::Config(format!(
+                "lighting area index {other} is outside 0..={max}",
+                max = MAX_LIGHTING_AREAS - 1
+            ))),
+        }
+    }
+
+    /// Protocol name used by the official configurator (`Keyboard`, `Decorate1`).
+    pub fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Keyboard => "Keyboard",
+            Self::Decorate1 => "Decorate1",
+            Self::Decorate2 => "Decorate2",
+            Self::Decorate3 => "Decorate3",
+            Self::Decorate4 => "Decorate4",
+            Self::Decorate5 => "Decorate5",
+        }
+    }
+
+    /// CLI / API name (`main`, `decorative1`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Keyboard => "main",
+            Self::Decorate1 => "decorative1",
+            Self::Decorate2 => "decorative2",
+            Self::Decorate3 => "decorative3",
+            Self::Decorate4 => "decorative4",
+            Self::Decorate5 => "decorative5",
+        }
+    }
+
+    /// Human-readable label matching the official UI (`Main Keyboard`, `Decorative1`).
+    pub fn label(self) -> String {
+        match self {
+            Self::Keyboard => "Main Keyboard".into(),
+            other => format!("Decorative{}", other.as_u8()),
+        }
+    }
+
     pub fn parse(name: &str) -> Result<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "keyboard" | "keys" | "main" => Ok(Self::Keyboard),
-            "decorate1" | "side" | "bar" => Ok(Self::Decorate1),
-            "decorate2" => Ok(Self::Decorate2),
-            "decorate3" => Ok(Self::Decorate3),
-            "decorate4" => Ok(Self::Decorate4),
-            "decorate5" => Ok(Self::Decorate5),
+        let n = normalize_area_token(name);
+        if let Ok(index) = n.parse::<u8>() {
+            return Self::from_u8(index);
+        }
+        match n.as_str() {
+            "keyboard" | "keys" | "main" | "mainkeyboard" | "key" => Ok(Self::Keyboard),
+            "decorate1" | "decorative1" | "decorative" | "side" | "bar" | "accent" => {
+                Ok(Self::Decorate1)
+            }
+            "decorate2" | "decorative2" => Ok(Self::Decorate2),
+            "decorate3" | "decorative3" => Ok(Self::Decorate3),
+            "decorate4" | "decorative4" => Ok(Self::Decorate4),
+            "decorate5" | "decorative5" => Ok(Self::Decorate5),
             other => Err(Error::Config(format!("unknown lighting area '{other}'"))),
         }
     }
+}
+
+/// Which lighting zones a command should touch. Default is every detected area.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LightingTarget {
+    #[default]
+    All,
+    Area(LightingArea),
+}
+
+impl LightingTarget {
+    pub fn parse(name: &str) -> Result<Self> {
+        let n = normalize_area_token(name);
+        if n.is_empty() || n == "all" || n == "*" {
+            return Ok(Self::All);
+        }
+        Ok(Self::Area(LightingArea::parse(name)?))
+    }
+
+    pub fn as_arg(self) -> String {
+        match self {
+            Self::All => "all".into(),
+            Self::Area(area) => area.name().into(),
+        }
+    }
+}
+
+fn normalize_area_token(name: &str) -> String {
+    name.trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', ' '], "")
+}
+
+/// One lighting zone reported by `02 08 00`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LightingAreaInfo {
+    pub index: u8,
+    pub effect_count: u8,
+    pub rows: u8,
+    pub cols: u8,
+}
+
+impl LightingAreaInfo {
+    pub fn area(&self) -> Result<LightingArea> {
+        LightingArea::from_u8(self.index)
+    }
+
+    pub fn name(&self) -> String {
+        self.area()
+            .map(|area| area.name().to_string())
+            .unwrap_or_else(|_| format!("area{}", self.index))
+    }
+
+    pub fn label(&self) -> String {
+        self.area()
+            .map(|area| area.label())
+            .unwrap_or_else(|_| format!("Area {}", self.index))
+    }
+}
+
+/// Detected zone plus its current base lighting settings.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LightingAreaStatus {
+    pub index: u8,
+    pub name: String,
+    pub label: String,
+    pub effect_count: u8,
+    pub rows: u8,
+    pub cols: u8,
+    pub lighting: LightingBase,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -659,6 +785,32 @@ pub fn encode_lighting_areas() -> Result<Packet> {
     Packet::encode(&[CAT_GLOBAL, G_LIGHT_AREA, 0])
 }
 
+/// Decode `02 08 00`: byte 3 is the zone count, then `[index, effects, rows, cols]`.
+pub fn decode_lighting_areas(packet: &Packet) -> Result<Vec<LightingAreaInfo>> {
+    expect(packet, CAT_GLOBAL, G_LIGHT_AREA, 4)?;
+    let total = packet.data[3] as usize;
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let need = 4 + total.saturating_mul(4);
+    if need > REPORT_LEN {
+        return Err(Error::InvalidPacket(format!(
+            "lighting area count {total} does not fit in a HID report"
+        )));
+    }
+    let mut areas = Vec::with_capacity(total);
+    for i in 0..total {
+        let off = 4 + i * 4;
+        areas.push(LightingAreaInfo {
+            index: packet.data[off],
+            effect_count: packet.data[off + 1],
+            rows: packet.data[off + 2],
+            cols: packet.data[off + 3],
+        });
+    }
+    Ok(areas)
+}
+
 pub fn encode_macro_space() -> Result<Packet> {
     Packet::encode(&[CAT_GLOBAL, G_MACRO_SPACE, 0])
 }
@@ -829,6 +981,72 @@ mod tests {
         assert_eq!(parse_lighting_mode("rainbow").unwrap(), 14);
         assert_eq!(parse_lighting_mode("16").unwrap(), 16);
         assert!(parse_lighting_mode("nope").is_err());
+    }
+
+    #[test]
+    fn lighting_area_names_and_indexes() {
+        assert_eq!(LightingArea::parse("main").unwrap(), LightingArea::Keyboard);
+        assert_eq!(
+            LightingArea::parse("Main Keyboard").unwrap(),
+            LightingArea::Keyboard
+        );
+        assert_eq!(LightingArea::parse("0").unwrap(), LightingArea::Keyboard);
+        assert_eq!(
+            LightingArea::parse("decorative1").unwrap(),
+            LightingArea::Decorate1
+        );
+        assert_eq!(
+            LightingArea::parse("Decorate1").unwrap(),
+            LightingArea::Decorate1
+        );
+        assert_eq!(LightingArea::parse("1").unwrap(), LightingArea::Decorate1);
+        assert_eq!(LightingTarget::parse("all").unwrap(), LightingTarget::All);
+        assert_eq!(LightingTarget::parse("").unwrap(), LightingTarget::All);
+        assert_eq!(
+            LightingTarget::parse("decorative1").unwrap(),
+            LightingTarget::Area(LightingArea::Decorate1)
+        );
+        assert!(LightingArea::parse("nope").is_err());
+        assert!(LightingArea::from_u8(9).is_err());
+    }
+
+    #[test]
+    fn decode_two_lighting_areas() {
+        let packet =
+            Packet::encode(&[CAT_GLOBAL, G_LIGHT_AREA, 0, 2, 0, 21, 6, 16, 1, 8, 1, 20]).unwrap();
+        let areas = decode_lighting_areas(&packet).unwrap();
+        assert_eq!(areas.len(), 2);
+        assert_eq!(areas[0].index, 0);
+        assert_eq!(areas[0].rows, 6);
+        assert_eq!(areas[0].cols, 16);
+        assert_eq!(areas[0].name(), "main");
+        assert_eq!(areas[1].index, 1);
+        assert_eq!(areas[1].effect_count, 8);
+        assert_eq!(areas[1].rows, 1);
+        assert_eq!(areas[1].cols, 20);
+        assert_eq!(areas[1].name(), "decorative1");
+        assert_eq!(areas[1].label(), "Decorative1");
+    }
+
+    #[test]
+    fn lighting_packets_encode_area_index() {
+        let packet = encode_lighting_base_get(LightingArea::Decorate1).unwrap();
+        assert_eq!(&packet.data[..4], &[5, 1, 1, 0]);
+        let mut base = LightingBase {
+            area: LightingArea::Decorate1.as_u8(),
+            open: true,
+            mode: 3,
+            luminance: 40,
+            speed: 20,
+            direction_forward: true,
+            select_static_color: 1,
+        };
+        let encoded = encode_lighting_base_set(&base).unwrap();
+        assert_eq!(&encoded.data[..4], &[5, 2, 1, 0]);
+        base.open = false;
+        let encoded = encode_lighting_base_set(&base).unwrap();
+        assert_eq!(encoded.data[2], 1);
+        assert_eq!(encoded.data[4], 0);
     }
 
     #[test]

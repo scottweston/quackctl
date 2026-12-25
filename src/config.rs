@@ -41,6 +41,8 @@ pub struct DeviceConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct LightingConfig {
+    /// `all` (default), an index, or a name such as `main` / `decorative1`.
+    pub area: Option<String>,
     pub on: Option<bool>,
     pub brightness: Option<u8>,
     pub mode: Option<String>,
@@ -257,6 +259,7 @@ mod tests {
             select_static_color: 0,
         };
         let cfg = LightingConfig {
+            area: None,
             on: Some(true),
             brightness: Some(80),
             mode: Some("rainbow".into()),

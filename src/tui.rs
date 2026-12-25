@@ -3,7 +3,7 @@ use crate::hid::HidTransport;
 use crate::keyboard::Keyboard;
 use crate::keycode::{format_hex, human_name, parse_keycode, short_label};
 use crate::layout::{KeyboardLayout, LayoutSource, NavDir, MATRIX_ROWS};
-use crate::protocol::commands::{lighting_mode_name, parse_lighting_mode, LightingArea};
+use crate::protocol::commands::{lighting_mode_name, parse_lighting_mode, LightingTarget};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -92,6 +92,8 @@ pub(crate) struct UiState {
     pub remap_input: String,
     pub layout: KeyboardLayout,
     pub keymap: Vec<Vec<u16>>,
+    pub lighting_target: LightingTarget,
+    pub lighting_targets: Vec<LightingTarget>,
 }
 
 impl UiState {
@@ -106,7 +108,24 @@ impl UiState {
             remap_input: String::new(),
             layout,
             keymap: Vec::new(),
+            lighting_target: LightingTarget::All,
+            lighting_targets: vec![LightingTarget::All],
         }
+    }
+
+    pub fn cycle_lighting_target(&mut self, delta: isize) {
+        if self.lighting_targets.is_empty() {
+            self.lighting_target = LightingTarget::All;
+            return;
+        }
+        let current = self
+            .lighting_targets
+            .iter()
+            .position(|target| *target == self.lighting_target)
+            .unwrap_or(0) as isize;
+        let len = self.lighting_targets.len() as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        self.lighting_target = self.lighting_targets[next];
     }
 
     pub fn selected_key(&self) -> Option<&crate::layout::PhysicalKey> {
@@ -150,6 +169,7 @@ fn event_loop(
 ) -> Result<()> {
     let mut ui = UiState::new(load_layout(keyboard));
     refresh_keymap(keyboard, &mut ui);
+    refresh_lighting_targets(keyboard, &mut ui);
 
     loop {
         terminal.draw(|frame| draw(frame, keyboard, &ui))?;
@@ -181,6 +201,27 @@ pub(crate) fn refresh_keymap(keyboard: &mut Keyboard<Box<dyn HidTransport>>, ui:
     }
 }
 
+pub(crate) fn refresh_lighting_targets(
+    keyboard: &mut Keyboard<Box<dyn HidTransport>>,
+    ui: &mut UiState,
+) {
+    match keyboard.lighting_areas() {
+        Ok(areas) => {
+            let mut targets = vec![LightingTarget::All];
+            for info in areas {
+                if let Ok(area) = info.area() {
+                    targets.push(LightingTarget::Area(area));
+                }
+            }
+            ui.lighting_targets = targets;
+            if !ui.lighting_targets.contains(&ui.lighting_target) {
+                ui.lighting_target = LightingTarget::All;
+            }
+        }
+        Err(err) => ui.message = err.to_string(),
+    }
+}
+
 pub(crate) fn handle_key(
     keyboard: &mut Keyboard<Box<dyn HidTransport>>,
     ui: &mut UiState,
@@ -198,12 +239,18 @@ pub(crate) fn handle_key(
             if ui.tab.uses_keyboard() {
                 refresh_keymap(keyboard, ui);
             }
+            if ui.tab == Tab::Lighting {
+                refresh_lighting_targets(keyboard, ui);
+            }
         }
         KeyCode::BackTab => {
             ui.tab = ui.tab.prev();
             ui.mode = FocusMode::Keyboard;
             if ui.tab.uses_keyboard() {
                 refresh_keymap(keyboard, ui);
+            }
+            if ui.tab == Tab::Lighting {
+                refresh_lighting_targets(keyboard, ui);
             }
         }
         KeyCode::Left if ui.tab.uses_keyboard() => {
@@ -241,43 +288,66 @@ pub(crate) fn handle_key(
                 );
             }
         }
-        KeyCode::Char('o') if ui.tab == Tab::Lighting => match keyboard.set_lighting_open(true) {
-            Ok(_) => ui.message = "Lighting on".into(),
-            Err(err) => ui.message = err.to_string(),
-        },
-        KeyCode::Char('f') if ui.tab == Tab::Lighting => match keyboard.set_lighting_open(false) {
-            Ok(_) => ui.message = "Lighting off".into(),
-            Err(err) => ui.message = err.to_string(),
-        },
+        KeyCode::Char('[') if ui.tab == Tab::Lighting => {
+            ui.cycle_lighting_target(-1);
+            ui.message = format!("Lighting area {}", ui.lighting_target.as_arg());
+        }
+        KeyCode::Char(']') if ui.tab == Tab::Lighting => {
+            ui.cycle_lighting_target(1);
+            ui.message = format!("Lighting area {}", ui.lighting_target.as_arg());
+        }
+        KeyCode::Char('o') if ui.tab == Tab::Lighting => {
+            match keyboard.set_lighting_open_on(ui.lighting_target, true) {
+                Ok(_) => ui.message = format!("Lighting on ({})", ui.lighting_target.as_arg()),
+                Err(err) => ui.message = err.to_string(),
+            }
+        }
+        KeyCode::Char('f') if ui.tab == Tab::Lighting => {
+            match keyboard.set_lighting_open_on(ui.lighting_target, false) {
+                Ok(_) => ui.message = format!("Lighting off ({})", ui.lighting_target.as_arg()),
+                Err(err) => ui.message = err.to_string(),
+            }
+        }
         KeyCode::Char('+') | KeyCode::Char('=') if ui.tab == Tab::Lighting => {
-            if let Ok(base) = keyboard.lighting(LightingArea::Keyboard) {
-                let next = base.luminance.saturating_add(5).min(100);
-                match keyboard.set_brightness(next) {
+            if let Ok(areas) = keyboard.lighting_status(ui.lighting_target) {
+                let current = areas
+                    .first()
+                    .map(|area| area.lighting.luminance)
+                    .unwrap_or(0);
+                let next = current.saturating_add(5).min(100);
+                match keyboard.set_brightness_on(ui.lighting_target, next) {
                     Ok(_) => ui.message = format!("Brightness {next}"),
                     Err(err) => ui.message = err.to_string(),
                 }
             }
         }
         KeyCode::Char('-') if ui.tab == Tab::Lighting => {
-            if let Ok(base) = keyboard.lighting(LightingArea::Keyboard) {
-                let next = base.luminance.saturating_sub(5);
-                match keyboard.set_brightness(next) {
+            if let Ok(areas) = keyboard.lighting_status(ui.lighting_target) {
+                let current = areas
+                    .first()
+                    .map(|area| area.lighting.luminance)
+                    .unwrap_or(0);
+                let next = current.saturating_sub(5);
+                match keyboard.set_brightness_on(ui.lighting_target, next) {
                     Ok(_) => ui.message = format!("Brightness {next}"),
                     Err(err) => ui.message = err.to_string(),
                 }
             }
         }
         KeyCode::Char('m') if ui.tab == Tab::Lighting => {
-            if let Ok(base) = keyboard.lighting(LightingArea::Keyboard) {
-                let next = if base.mode >= 16 { 0 } else { base.mode + 1 };
-                match keyboard.set_lighting_mode(next) {
+            if let Ok(areas) = keyboard.lighting_status(ui.lighting_target) {
+                let current = areas.first().map(|area| area.lighting.mode).unwrap_or(0);
+                let next = if current >= 16 { 0 } else { current + 1 };
+                match keyboard.set_lighting_mode_on(ui.lighting_target, next) {
                     Ok(_) => ui.message = format!("Mode {next} ({})", lighting_mode_name(next)),
                     Err(err) => ui.message = err.to_string(),
                 }
             }
         }
         KeyCode::Char('r') if ui.tab == Tab::Lighting => {
-            match parse_lighting_mode("rainbow").and_then(|mode| keyboard.set_lighting_mode(mode)) {
+            match parse_lighting_mode("rainbow")
+                .and_then(|mode| keyboard.set_lighting_mode_on(ui.lighting_target, mode))
+            {
                 Ok(_) => ui.message = "Mode rainbow".into(),
                 Err(err) => ui.message = err.to_string(),
             }
@@ -424,7 +494,7 @@ pub(crate) fn draw(
 
     match ui.tab {
         Tab::Status => draw_status(frame, keyboard, chunks[1]),
-        Tab::Lighting => draw_lighting(frame, keyboard, chunks[1]),
+        Tab::Lighting => draw_lighting(frame, keyboard, ui, chunks[1]),
         Tab::Keymap => draw_keymap(frame, ui, chunks[1]),
         Tab::Macros => draw_macros(frame, keyboard, chunks[1]),
         Tab::Performance => draw_performance(frame, keyboard, ui, chunks[1]),
@@ -452,7 +522,7 @@ fn help_text(ui: &UiState) -> String {
     }
     match ui.tab {
         Tab::Lighting => format!(
-            "{}  |  o on, f off, +/- brightness, m mode, r rainbow, Tab panes, q quit",
+            "{}  |  [/] area, o on, f off, +/- brightness, m mode, r rainbow, Tab panes, q quit",
             ui.message
         ),
         Tab::Keymap => format!(
@@ -474,7 +544,7 @@ fn draw_status(
 ) {
     let text = match keyboard.status() {
         Ok(status) => format!(
-            "Protocol {}\nBoard {:08X}  type {}/{}\nFirmware {}\nMagnetic {}  RGB {}  Knob {}\nLighting {}  mode {} ({})  brightness {}  speed {}\nProfile {}  sleep {} min",
+            "Protocol {}\nBoard {:08X}  type {}/{}\nFirmware {}\nMagnetic {}  RGB {}  Knob {}\n{}\nProfile {}  sleep {} min",
             status.protocol.dotted(),
             status.info.board_id,
             status.info.device_type,
@@ -483,11 +553,7 @@ fn draw_status(
             status.features.magnetic,
             status.features.rgb,
             status.features.knob,
-            if status.lighting.open { "on" } else { "off" },
-            status.lighting.mode,
-            lighting_mode_name(status.lighting.mode),
-            status.lighting.luminance,
-            status.lighting.speed,
+            format_lighting_areas(&status.lighting_areas),
             status.profile,
             status.sleep_minutes
         ),
@@ -499,22 +565,64 @@ fn draw_status(
     );
 }
 
+fn format_lighting_areas(areas: &[crate::protocol::commands::LightingAreaStatus]) -> String {
+    if areas.is_empty() {
+        return "Lighting: none reported".into();
+    }
+    areas
+        .iter()
+        .map(|area| {
+            format!(
+                "{} ({}) {}  mode {} ({})  brightness {}  speed {}",
+                area.name,
+                area.label,
+                if area.lighting.open { "on" } else { "off" },
+                area.lighting.mode,
+                lighting_mode_name(area.lighting.mode),
+                area.lighting.luminance,
+                area.lighting.speed
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn draw_lighting(
     frame: &mut ratatui::Frame,
     keyboard: &mut Keyboard<Box<dyn HidTransport>>,
+    ui: &UiState,
     area: Rect,
 ) {
-    let text = match keyboard.lighting(LightingArea::Keyboard) {
-        Ok(base) => format!(
-            "On: {}\nMode: {} ({})\nBrightness: {}\nSpeed: {}\nDirection: {}\nPalette index: {}\n\nKeys: o on, f off, +/- brightness, m next mode, r rainbow",
-            base.open,
-            base.mode,
-            lighting_mode_name(base.mode),
-            base.luminance,
-            base.speed,
-            if base.direction_forward { "forward" } else { "backward" },
-            base.select_static_color
-        ),
+    let text = match keyboard.lighting_status(LightingTarget::All) {
+        Ok(areas) => {
+            let selected = ui.lighting_target.as_arg();
+            let mut lines = vec![format!("Selected: {selected}"), "Areas:".into()];
+            for area in &areas {
+                let marker = match ui.lighting_target {
+                    LightingTarget::All => "*",
+                    LightingTarget::Area(target) if target.as_u8() == area.index => ">",
+                    _ => " ",
+                };
+                lines.push(format!(
+                    "{marker} {} ({}) index={}  on={}  mode={} ({})  brightness={}  speed={}  {}x{}",
+                    area.name,
+                    area.label,
+                    area.index,
+                    area.lighting.open,
+                    area.lighting.mode,
+                    lighting_mode_name(area.lighting.mode),
+                    area.lighting.luminance,
+                    area.lighting.speed,
+                    area.rows,
+                    area.cols
+                ));
+            }
+            lines.push(String::new());
+            lines.push(
+                "Keys: [/] select area, o on, f off, +/- brightness, m next mode, r rainbow".into(),
+            );
+            lines.join("\n")
+        }
         Err(err) => err.to_string(),
     };
     frame.render_widget(
@@ -918,7 +1026,10 @@ mod tests {
         ui.tab = Tab::Lighting;
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
-        assert!(buffer_text(&terminal).contains("Brightness"));
+        let lighting = buffer_text(&terminal);
+        assert!(lighting.contains("brightness"), "{lighting}");
+        assert!(lighting.contains("decorative1"), "{lighting}");
+        assert!(lighting.contains("Main Keyboard"), "{lighting}");
 
         ui.tab = Tab::Macros;
         terminal.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
