@@ -6,7 +6,7 @@ It was recovered from the public SPA JavaScript bundles. USB identification
 was later confirmed on a physical OK-HE-75 (`3233:2603`). Protocol payloads
 still need a full hardware pass.
 
-Sources inspected (2026-12-23):
+Sources inspected (2026-12-23, lighting areas re-checked 2026-12-25):
 
 - `https://ok-he.duckyhub.io/device` (and `/`)
 - `./js/device.js` — WebHID filter list
@@ -165,7 +165,7 @@ Read/write selector used by several commands: `0` list, `1` read, `2` write.
 | `02 04 00` / `01` / `02 n` | OS mode list / read / write (`0` Windows, `1` macOS) |
 | `02 05 00` / `01` / `02 n` | polling rate list / read / write (`0` 8 kHz … `6` 125 Hz). Changing rate can restart the keyboard |
 | `02 06 n` | calibration (`0` open, `1` close) |
-| `02 08 00` | lighting zones: count at byte 3, then `[index, count, rows, cols]` |
+| `02 08 00` | lighting zones: count at byte 3, then `[index, effects, rows, cols]` per zone |
 | `02 0C 00` | rapid-trigger precision; byte 3 is micrometres |
 | `02 0D 01` / `02 0D 00 lo hi` | lighting sleep minutes, `u16` LE, `0` = never |
 | `02 0E 00` | macro space: byte 3 count, bytes 4–5 size |
@@ -234,6 +234,34 @@ time. `quackctl` preserves the echo fields from a prior read when possible.
 
 ## Lighting (category 5)
 
+The official configurator enumerates zones with `getLightingArea()`, which
+sends `02 08 00` (`EffectAreaQuery`). The reply stores the zone count at byte
+3, then 4 bytes per zone starting at byte 4: `index`, effect count, rows,
+cols. Confirmed from live `index-CSDd6r4j.js` on 2026-12-25:
+
+```
+GFSLightingAreaQuery = () => N([Global, EffectAreaQuery, 0])  // 02 08 00
+// reply: total = t[3]; for each zone: index, count, rows, cols
+```
+
+The lighting page then maps those indexes to names:
+
+| Index | Protocol name | Official UI label |
+| --- | --- | --- |
+| 0 | `Keyboard` | Main Keyboard |
+| 1 | `Decorate1` | Decorative1 |
+| 2–5 | `Decorate2`–`Decorate5` | Decorative2–Decorative5 |
+
+The UI builds decorative labels as `messages.lightingDecorate` (`Decorative`)
+plus the zone number, which is why a two-zone board shows **Main Keyboard**
+and **Decorative1**. Base, palette, and colour-correction packets put that
+index in byte 2: `[5, 1|2, area, config, …]`. Decorative zones always use
+single-lighting open/close (`0`/`1`).
+
+`quackctl info` previously printed `lighting.area` from a base read of zone
+0 only, so it always showed `"area": 0` even when `02 08 00` would have
+reported more zones. Detection now uses the global area query.
+
 Base effect:
 
 | Request | Meaning |
@@ -241,7 +269,7 @@ Base effect:
 | `05 01 area 00` | read base settings |
 | `05 02 area 00 open mode luminance speed direction color` | write base settings |
 
-Areas: `0` keyboard, `1`–`5` decorate zones.
+Areas: `0` keyboard / main, `1`–`5` decorative zones.
 
 | Field | Encoding |
 | --- | --- |
@@ -327,7 +355,9 @@ macros, and per-key actuation / rapid trigger.
 4. Confirm live `03 05` geometry and the default keymap against a physical OK-HE-75.
 5. Which lighting effect indices the OK-HE firmware actually implements.
 6. Whether writes persist without `02 02` SaveParam.
-7. Dual-lighting / side-bar support on this SKU.
+7. Confirm the live `02 08 00` reply on a physical OK-HE-75 (expected: two
+   zones, index 0 main keyboard and index 1 Decorative1 / side-underside
+   accents) and that `05 02 01 …` writes change those accent lights.
 8. A Chrome `chrome://device-log` or USB capture of connect + lighting toggle,
    to confirm response echoing and timing.
 

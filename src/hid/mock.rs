@@ -7,6 +7,39 @@ use crate::protocol::REPORT_LEN;
 use std::collections::VecDeque;
 use std::time::Duration;
 
+fn default_palette() -> Vec<Rgb> {
+    vec![
+        Rgb { r: 255, g: 0, b: 0 },
+        Rgb { r: 0, g: 255, b: 0 },
+        Rgb { r: 0, g: 0, b: 255 },
+        Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        },
+        Rgb {
+            r: 255,
+            g: 255,
+            b: 0,
+        },
+        Rgb {
+            r: 0,
+            g: 255,
+            b: 255,
+        },
+        Rgb {
+            r: 255,
+            g: 0,
+            b: 255,
+        },
+        Rgb {
+            r: 32,
+            g: 32,
+            b: 32,
+        },
+    ]
+}
+
 /// In-memory keyboard used by unit tests and `--mock`.
 #[derive(Debug)]
 pub struct MockTransport {
@@ -14,7 +47,10 @@ pub struct MockTransport {
     pub info: DeviceInfo,
     pub features: DeviceFeatures,
     pub lighting: LightingBase,
+    pub lightings: Vec<LightingBase>,
+    pub lighting_areas: Vec<LightingAreaInfo>,
     pub palette: Vec<Rgb>,
+    pub palettes: Vec<Vec<Rgb>>,
     pub keymap: Vec<Vec<u16>>,
     pub performance: Vec<Vec<Performance>>,
     pub macros: Vec<Vec<MacroAction>>,
@@ -77,36 +113,42 @@ impl MockTransport {
                 direction_forward: true,
                 select_static_color: 0,
             },
-            palette: vec![
-                Rgb { r: 255, g: 0, b: 0 },
-                Rgb { r: 0, g: 255, b: 0 },
-                Rgb { r: 0, g: 0, b: 255 },
-                Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 255,
+            lightings: vec![
+                LightingBase {
+                    area: 0,
+                    open: true,
+                    mode: 14,
+                    luminance: 50,
+                    speed: 20,
+                    direction_forward: true,
+                    select_static_color: 0,
                 },
-                Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 0,
-                },
-                Rgb {
-                    r: 0,
-                    g: 255,
-                    b: 255,
-                },
-                Rgb {
-                    r: 255,
-                    g: 0,
-                    b: 255,
-                },
-                Rgb {
-                    r: 32,
-                    g: 32,
-                    b: 32,
+                LightingBase {
+                    area: 1,
+                    open: true,
+                    mode: 3,
+                    luminance: 80,
+                    speed: 15,
+                    direction_forward: true,
+                    select_static_color: 0,
                 },
             ],
+            lighting_areas: vec![
+                LightingAreaInfo {
+                    index: 0,
+                    effect_count: 21,
+                    rows: 6,
+                    cols: 16,
+                },
+                LightingAreaInfo {
+                    index: 1,
+                    effect_count: 8,
+                    rows: 1,
+                    cols: 20,
+                },
+            ],
+            palette: default_palette(),
+            palettes: vec![default_palette(), default_palette()],
             keymap,
             performance: vec![vec![Performance::default(); cols]; rows],
             macros: vec![Vec::new(); 16],
@@ -191,31 +233,78 @@ impl MockTransport {
                 ])?);
             }
             (CAT_LIGHTING, LIGHT_READ) => {
+                let area = request.data[2] as usize;
                 let cfg = request.data[3];
                 if cfg == LIGHT_CFG_PALETTE {
-                    let mut p = encode_lighting_palette_set(LightingArea::Keyboard, &self.palette)?;
+                    let palette = self
+                        .palettes
+                        .get(area)
+                        .cloned()
+                        .unwrap_or_else(default_palette);
+                    let lighting_area =
+                        LightingArea::from_u8(request.data[2]).unwrap_or(LightingArea::Keyboard);
+                    let mut p = encode_lighting_palette_set(lighting_area, &palette)?;
                     p.data[1] = LIGHT_READ;
                     p.data[2] = request.data[2];
                     self.reply(p);
                 } else {
-                    let mut p = encode_lighting_base_set(&self.lighting)?;
+                    let lighting =
+                        self.lightings
+                            .get(area)
+                            .cloned()
+                            .unwrap_or_else(|| LightingBase {
+                                area: request.data[2],
+                                open: false,
+                                mode: 0,
+                                luminance: 0,
+                                speed: 0,
+                                direction_forward: true,
+                                select_static_color: 0,
+                            });
+                    let mut p = encode_lighting_base_set(&lighting)?;
                     p.data[1] = LIGHT_READ;
                     p.data[2] = request.data[2];
                     self.reply(p);
                 }
             }
             (CAT_LIGHTING, LIGHT_WRITE) => {
+                let area = request.data[2] as usize;
                 let cfg = request.data[3];
                 if cfg == LIGHT_CFG_PALETTE {
                     let mut r = request.clone();
                     r.data[1] = LIGHT_READ;
-                    self.palette = decode_lighting_palette(&r)?;
+                    let palette = decode_lighting_palette(&r)?;
+                    if area >= self.palettes.len() {
+                        self.palettes.resize(area + 1, default_palette());
+                    }
+                    self.palettes[area] = palette.clone();
+                    if area == 0 {
+                        self.palette = palette;
+                    }
                     self.reply(request.clone());
                 } else {
                     let mut r = request.clone();
                     r.data[1] = LIGHT_READ;
-                    self.lighting = decode_lighting_base(&r)?;
-                    self.lighting.area = request.data[2];
+                    let mut lighting = decode_lighting_base(&r)?;
+                    lighting.area = request.data[2];
+                    if area >= self.lightings.len() {
+                        self.lightings.resize(
+                            area + 1,
+                            LightingBase {
+                                area: request.data[2],
+                                open: false,
+                                mode: 0,
+                                luminance: 0,
+                                speed: 0,
+                                direction_forward: true,
+                                select_static_color: 0,
+                            },
+                        );
+                    }
+                    self.lightings[area] = lighting.clone();
+                    if area == 0 {
+                        self.lighting = lighting;
+                    }
                     self.reply(request.clone());
                 }
             }
@@ -365,16 +454,16 @@ impl MockTransport {
                 self.reply(Packet::encode(&[CAT_GLOBAL, G_RT_PRECISION, 0, 10])?);
             }
             (CAT_GLOBAL, G_LIGHT_AREA) => {
-                self.reply(Packet::encode(&[
-                    CAT_GLOBAL,
-                    G_LIGHT_AREA,
-                    0,
-                    1,
-                    0,
-                    16,
-                    6,
-                    16,
-                ])?);
+                let mut fields = vec![CAT_GLOBAL, G_LIGHT_AREA, 0, self.lighting_areas.len() as u8];
+                for area in &self.lighting_areas {
+                    fields.extend_from_slice(&[
+                        area.index,
+                        area.effect_count,
+                        area.rows,
+                        area.cols,
+                    ]);
+                }
+                self.reply(Packet::encode(&fields)?);
             }
             (CAT_GLOBAL, G_MACRO_SPACE) => {
                 self.reply(Packet::encode(&[CAT_GLOBAL, G_MACRO_SPACE, 0, 16, 0, 4])?);

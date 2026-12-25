@@ -1,4 +1,6 @@
 [lighting]
+# Omit area, or set area = "all", to update every detected zone.
+# Use area = "main" or area = "decorative1" to target one zone.
 on = true
 brightness = 40
 mode = "rainbow"

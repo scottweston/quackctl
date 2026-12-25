@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::hid::HidTransport;
 use crate::protocol::commands::*;
 use crate::protocol::Packet;
@@ -17,7 +17,10 @@ pub struct DeviceStatus {
     pub protocol: ProtocolVersion,
     pub info: DeviceInfo,
     pub features: DeviceFeatures,
+    /// Main keyboard lighting, kept for backward-compatible `info` JSON.
     pub lighting: LightingBase,
+    /// Every detected lighting zone, including decorative / accent areas.
+    pub lighting_areas: Vec<LightingAreaStatus>,
     pub profile: u8,
     pub sleep_minutes: u16,
 }
@@ -54,8 +57,99 @@ impl<T: HidTransport> Keyboard<T> {
         decode_device_feature(&self.request(encode_device_feature()?)?)
     }
 
+    /// Query `02 08 00` and return every lighting zone the firmware reports.
+    /// If the query fails or returns nothing, probe areas 0–5 with a base read.
+    pub fn lighting_areas(&mut self) -> Result<Vec<LightingAreaInfo>> {
+        match self
+            .request(encode_lighting_areas()?)
+            .and_then(|packet| decode_lighting_areas(&packet))
+        {
+            Ok(areas) if !areas.is_empty() => Ok(areas),
+            _ => self.probe_lighting_areas(),
+        }
+    }
+
+    fn probe_lighting_areas(&mut self) -> Result<Vec<LightingAreaInfo>> {
+        let mut areas = Vec::new();
+        for index in 0..MAX_LIGHTING_AREAS {
+            let area = LightingArea::from_u8(index)?;
+            if self.lighting(area).is_ok() {
+                areas.push(LightingAreaInfo {
+                    index,
+                    effect_count: 0,
+                    rows: 0,
+                    cols: 0,
+                });
+            } else if index == 0 {
+                return Err(Error::msg("keyboard did not report any lighting areas"));
+            } else {
+                break;
+            }
+        }
+        if areas.is_empty() {
+            return Err(Error::msg("keyboard did not report any lighting areas"));
+        }
+        Ok(areas)
+    }
+
+    pub fn resolve_lighting_areas(&mut self, target: LightingTarget) -> Result<Vec<LightingArea>> {
+        let detected = self.lighting_areas()?;
+        match target {
+            LightingTarget::All => {
+                let mut areas = Vec::new();
+                for info in detected {
+                    areas.push(info.area()?);
+                }
+                if areas.is_empty() {
+                    areas.push(LightingArea::Keyboard);
+                }
+                Ok(areas)
+            }
+            LightingTarget::Area(area) => {
+                if detected.iter().any(|info| info.index == area.as_u8()) {
+                    Ok(vec![area])
+                } else {
+                    let names: Vec<_> = detected.iter().map(LightingAreaInfo::name).collect();
+                    Err(Error::Config(format!(
+                        "lighting area '{}' is not present on this keyboard (detected: {})",
+                        area.name(),
+                        names.join(", ")
+                    )))
+                }
+            }
+        }
+    }
+
     pub fn lighting(&mut self, area: LightingArea) -> Result<LightingBase> {
         decode_lighting_base(&self.request(encode_lighting_base_get(area)?)?)
+    }
+
+    pub fn lighting_status(&mut self, target: LightingTarget) -> Result<Vec<LightingAreaStatus>> {
+        let detected = self.lighting_areas()?;
+        let selected = self.resolve_lighting_areas(target)?;
+        let mut out = Vec::new();
+        for area in selected {
+            let info = detected
+                .iter()
+                .find(|info| info.index == area.as_u8())
+                .cloned()
+                .unwrap_or(LightingAreaInfo {
+                    index: area.as_u8(),
+                    effect_count: 0,
+                    rows: 0,
+                    cols: 0,
+                });
+            out.push(LightingAreaStatus {
+                index: info.index,
+                name: info.name(),
+                label: info.label(),
+                effect_count: info.effect_count,
+                rows: info.rows,
+                cols: info.cols,
+                lighting: self.lighting(area)?,
+            });
+        }
+        Ok(out)
     }
 
     pub fn set_lighting(&mut self, base: &LightingBase) -> Result<()> {
@@ -63,36 +157,84 @@ impl<T: HidTransport> Keyboard<T> {
         Ok(())
     }
 
+    fn map_lighting_areas<F>(
+        &mut self,
+        target: LightingTarget,
+        mut f: F,
+    ) -> Result<Vec<LightingBase>>
+    where
+        F: FnMut(&mut LightingBase),
+    {
+        let areas = self.resolve_lighting_areas(target)?;
+        let mut out = Vec::with_capacity(areas.len());
+        for area in areas {
+            let mut base = self.lighting(area)?;
+            base.area = area.as_u8();
+            f(&mut base);
+            self.set_lighting(&base)?;
+            out.push(base);
+        }
+        Ok(out)
+    }
+
     pub fn set_lighting_open(&mut self, open: bool) -> Result<LightingBase> {
-        let mut base = self.lighting(LightingArea::Keyboard)?;
-        base.open = open;
-        self.set_lighting(&base)?;
-        Ok(base)
+        self.set_lighting_open_on(LightingTarget::All, open)
+            .map(first_lighting)
+    }
+
+    pub fn set_lighting_open_on(
+        &mut self,
+        target: LightingTarget,
+        open: bool,
+    ) -> Result<Vec<LightingBase>> {
+        self.map_lighting_areas(target, |base| base.open = open)
     }
 
     pub fn set_brightness(&mut self, luminance: u8) -> Result<LightingBase> {
-        let mut base = self.lighting(LightingArea::Keyboard)?;
-        base.luminance = luminance.min(100);
-        if luminance > 0 {
-            base.open = true;
-        }
-        self.set_lighting(&base)?;
-        Ok(base)
+        self.set_brightness_on(LightingTarget::All, luminance)
+            .map(first_lighting)
+    }
+
+    pub fn set_brightness_on(
+        &mut self,
+        target: LightingTarget,
+        luminance: u8,
+    ) -> Result<Vec<LightingBase>> {
+        self.map_lighting_areas(target, |base| {
+            base.luminance = luminance.min(100);
+            if luminance > 0 {
+                base.open = true;
+            }
+        })
     }
 
     pub fn set_lighting_mode(&mut self, mode: u8) -> Result<LightingBase> {
-        let mut base = self.lighting(LightingArea::Keyboard)?;
-        base.mode = mode;
-        base.open = true;
-        self.set_lighting(&base)?;
-        Ok(base)
+        self.set_lighting_mode_on(LightingTarget::All, mode)
+            .map(first_lighting)
+    }
+
+    pub fn set_lighting_mode_on(
+        &mut self,
+        target: LightingTarget,
+        mode: u8,
+    ) -> Result<Vec<LightingBase>> {
+        self.map_lighting_areas(target, |base| {
+            base.mode = mode;
+            base.open = true;
+        })
     }
 
     pub fn set_lighting_speed(&mut self, speed: u8) -> Result<LightingBase> {
-        let mut base = self.lighting(LightingArea::Keyboard)?;
-        base.speed = speed.min(100);
-        self.set_lighting(&base)?;
-        Ok(base)
+        self.set_lighting_speed_on(LightingTarget::All, speed)
+            .map(first_lighting)
+    }
+
+    pub fn set_lighting_speed_on(
+        &mut self,
+        target: LightingTarget,
+        speed: u8,
+    ) -> Result<Vec<LightingBase>> {
+        self.map_lighting_areas(target, |base| base.speed = speed.min(100))
     }
 
     pub fn palette(&mut self, area: LightingArea) -> Result<Vec<Rgb>> {
@@ -105,17 +247,32 @@ impl<T: HidTransport> Keyboard<T> {
     }
 
     pub fn set_color(&mut self, color: Rgb) -> Result<LightingBase> {
-        let mut palette = self.palette(LightingArea::Keyboard)?;
-        if palette.is_empty() {
-            palette = vec![Rgb::default(); PALETTE_LEN];
+        self.set_color_on(LightingTarget::All, color)
+            .map(first_lighting)
+    }
+
+    pub fn set_color_on(
+        &mut self,
+        target: LightingTarget,
+        color: Rgb,
+    ) -> Result<Vec<LightingBase>> {
+        let areas = self.resolve_lighting_areas(target)?;
+        let mut out = Vec::with_capacity(areas.len());
+        for area in areas {
+            let mut palette = self.palette(area)?;
+            if palette.is_empty() {
+                palette = vec![Rgb::default(); PALETTE_LEN];
+            }
+            palette[0] = color;
+            self.set_palette(area, &palette)?;
+            let mut base = self.lighting(area)?;
+            base.area = area.as_u8();
+            base.select_static_color = 1;
+            base.open = true;
+            self.set_lighting(&base)?;
+            out.push(base);
         }
-        palette[0] = color;
-        self.set_palette(LightingArea::Keyboard, &palette)?;
-        let mut base = self.lighting(LightingArea::Keyboard)?;
-        base.select_static_color = 1;
-        base.open = true;
-        self.set_lighting(&base)?;
-        Ok(base)
+        Ok(out)
     }
 
     pub fn keymap_row(&mut self, layer: u8, row: u8) -> Result<Vec<u16>> {
@@ -261,13 +418,33 @@ impl<T: HidTransport> Keyboard<T> {
     }
 
     pub fn status(&mut self) -> Result<DeviceStatus> {
+        let lighting_areas = self.lighting_status(LightingTarget::All)?;
+        let lighting = lighting_areas
+            .iter()
+            .find(|area| area.index == 0)
+            .or_else(|| lighting_areas.first())
+            .map(|area| area.lighting.clone())
+            .ok_or_else(|| Error::msg("keyboard did not report any lighting areas"))?;
         Ok(DeviceStatus {
             protocol: self.protocol_version()?,
             info: self.device_info()?,
             features: self.device_features()?,
-            lighting: self.lighting(LightingArea::Keyboard)?,
+            lighting,
+            lighting_areas,
             profile: self.profile().unwrap_or(0),
             sleep_minutes: self.sleep_minutes().unwrap_or(0),
         })
     }
+}
+
+fn first_lighting(areas: Vec<LightingBase>) -> LightingBase {
+    areas.into_iter().next().unwrap_or(LightingBase {
+        area: 0,
+        open: false,
+        mode: 0,
+        luminance: 0,
+        speed: 0,
+        direction_forward: true,
+        select_static_color: 0,
+    })
 }

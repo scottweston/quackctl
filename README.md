@@ -72,6 +72,13 @@ quackctl lighting speed 20
 quackctl lighting color '#3366FF'
 quackctl lighting sleep 5
 
+# Lighting commands default to every detected zone (main + decorative).
+# Pass --area / -a to target one zone by index or name.
+quackctl lighting status --area decorative1
+quackctl lighting off --area main
+quackctl lighting brightness 15 --area 1
+quackctl lighting on -a all
+
 quackctl keymap dump --layer 0 --rows 6
 quackctl keymap set 1 0 4          # row 1, col 0 -> HID A
 quackctl keymap apply examples/keymap.toml
@@ -110,10 +117,11 @@ configurator.
 | Name or hex, then `Enter` | Remap the selected key (`A`, `Left Shift`, `Mute`, `Fn`, `0x0004`, …) |
 | `Esc` | Close the inspector and return to keyboard navigation |
 | `t` | Toggle fixed / rapid-trigger on the Hall-effect pane |
-| `o` / `f` | Lighting on / off |
+| `o` / `f` | Lighting on / off (selected area, default all) |
 | `+` / `-` | Brightness |
 | `m` | Next lighting mode |
 | `r` | Rainbow mode |
+| `[` / `]` | Previous / next lighting area on the Lighting pane (`all`, `main`, `decorative1`, …) |
 | `q` | Quit |
 
 If the terminal is smaller than 72×22, the TUI shows a resize notice instead of
@@ -149,14 +157,18 @@ systemctl --user enable --now quackctl.service
 | Method | Path | Body |
 | --- | --- | --- |
 | `GET` | `/health` | — |
-| `GET` | `/status` | — |
-| `POST` | `/lighting/on` | — |
-| `POST` | `/lighting/off` | — |
-| `POST` | `/lighting/brightness` | `{"brightness": 40}` |
-| `POST` | `/lighting/mode` | `{"mode": "rainbow"}` |
-| `POST` | `/lighting/speed` | `{"speed": 20}` |
-| `POST` | `/lighting/color` | `{"color": "#3366FF"}` |
-| `POST` | `/lighting` | any of `on`, `brightness`, `mode`, `speed`, `color` |
+| `GET` | `/status` | optional `?area=all\|main\|decorative1\|0\|1` |
+| `POST` | `/lighting/on` | optional `?area=` (default all zones) |
+| `POST` | `/lighting/off` | optional `?area=` (default all zones) |
+| `POST` | `/lighting/brightness` | `{"brightness": 40}` plus optional `"area"` |
+| `POST` | `/lighting/mode` | `{"mode": "rainbow"}` plus optional `"area"` |
+| `POST` | `/lighting/speed` | `{"speed": 20}` plus optional `"area"` |
+| `POST` | `/lighting/color` | `{"color": "#3366FF"}` plus optional `"area"` |
+| `POST` | `/lighting` | any of `on`, `brightness`, `mode`, `speed`, `color`, `area` |
+
+Existing Home Assistant `rest_command` calls that omit `area` now update
+**every** detected lighting zone, so night-time dim/off also covers the
+side/underside Decorative1 accents.
 
 ### Home Assistant
 
@@ -179,6 +191,11 @@ rest_command:
       Authorization: Bearer YOUR_TOKEN
       Content-Type: application/json
     payload: '{"on": true, "brightness": 15, "mode": "static"}'
+  okhe_accent_off:
+    url: http://127.0.0.1:8787/lighting/off?area=decorative1
+    method: POST
+    headers:
+      Authorization: Bearer YOUR_TOKEN
 
 automation:
   - alias: OK-HE lights off at night
@@ -206,6 +223,16 @@ cargo build --release
 ## Hardware status
 
 USB discovery is confirmed on a physical OK-HE-75 (`3233:2603`, vendor HID on
-interface 2). Lighting, keymap, macro, and rapid-trigger packets still match
-the public configurator JavaScript and have **not** been fully confirmed on
-hardware. See [docs/protocol.md](docs/protocol.md) for the capture checklist.
+interface 2). Lighting-area enumeration follows the official configurator
+(`02 08 00`, then per-zone `05 01`/`05 02` packets). Confirm on hardware with:
+
+```bash
+quackctl info
+quackctl lighting status
+quackctl lighting off                 # main + decorative accents
+quackctl lighting on --area decorative1
+```
+
+Keymap, macro, and rapid-trigger packets still match the public configurator
+JavaScript and have **not** been fully confirmed on hardware. See
+[docs/protocol.md](docs/protocol.md) for the capture checklist.

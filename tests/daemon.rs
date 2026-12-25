@@ -54,6 +54,8 @@ async fn status_and_lighting_toggle_with_mock() {
     let text = body_text(response).await;
     assert!(text.contains("\"connected\":true"));
     assert!(text.contains("\"lighting_on\":true"));
+    assert!(text.contains("\"decorative1\""));
+    assert!(text.contains("\"main\""));
 
     let response = app
         .clone()
@@ -79,6 +81,80 @@ async fn status_and_lighting_toggle_with_mock() {
         .unwrap();
     let text = body_text(response).await;
     assert!(text.contains("\"lighting_on\":false"));
+    assert!(text.contains("\"open\":false"));
+}
+
+#[tokio::test]
+async fn lighting_off_defaults_to_all_areas_and_can_target_one() {
+    let app = router(mock_state(None));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/lighting/off")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = body_text(response).await;
+    assert!(text.contains("\"name\":\"main\""), "{text}");
+    assert!(text.contains("\"name\":\"decorative1\""), "{text}");
+    assert_eq!(text.matches("\"open\":false").count(), 2, "{text}");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/lighting/on?area=decorative1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/status?area=decorative1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = body_text(response).await;
+    assert!(text.contains("\"name\":\"decorative1\""), "{text}");
+    assert!(!text.contains("\"name\":\"main\""), "{text}");
+    assert!(text.contains("\"open\":true"), "{text}");
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/lighting/brightness")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"brightness":22,"area":"main"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
