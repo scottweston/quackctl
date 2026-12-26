@@ -239,6 +239,54 @@ impl<T: HidTransport> Keyboard<T> {
         self.map_lighting_areas(target, |base| base.speed = speed.min(100))
     }
 
+    fn key_lighting_page(&mut self, page: usize) -> Result<Packet> {
+        let packet = self.request(Packet::encode(&[
+            CAT_LIGHTING,
+            LIGHT_CUSTOM_READ,
+            LightingArea::Keyboard.as_u8(),
+            page as u8,
+        ])?)?;
+        packet.require(crate::protocol::REPORT_LEN)?;
+        Ok(packet)
+    }
+
+    /// Row-major physical matrix, independent of the active keymap layer.
+    pub fn key_lighting(&mut self) -> Result<Vec<Option<Rgb>>> {
+        let mut keys = Vec::with_capacity(LIGHT_KEY_COUNT);
+        for page in 0..LIGHT_PAGE_COUNT {
+            let packet = self.key_lighting_page(page)?;
+            for slot in packet.data[4..]
+                .chunks_exact(4)
+                .take(LIGHT_KEY_COUNT - keys.len())
+            {
+                keys.push((slot[3] == 0xff).then_some(Rgb {
+                    r: slot[2],
+                    g: slot[1],
+                    b: slot[0],
+                }));
+            }
+        }
+        Ok(keys)
+    }
+
+    pub fn set_key_lighting(&mut self, row: u8, col: u8, color: Option<Rgb>) -> Result<()> {
+        if row >= crate::layout::MATRIX_ROWS || col as usize >= MATRIX_COLS {
+            return Err(Error::InvalidPacket("invalid lighting key".into()));
+        }
+        let index = row as usize * MATRIX_COLS + col as usize;
+        // Read immediately before writing to preserve neighbouring keys and padding.
+        let mut packet = self.key_lighting_page(index / LIGHT_KEYS_PER_PAGE)?;
+        packet.data[1] = LIGHT_CUSTOM_WRITE;
+        let offset = 4 + (index % LIGHT_KEYS_PER_PAGE) * 4;
+        if let Some(rgb) = color {
+            packet.data[offset..offset + 4].copy_from_slice(&[rgb.b, rgb.g, rgb.r, 0xff]);
+        } else {
+            packet.data[offset + 3] = 0;
+        }
+        self.request(packet)?;
+        Ok(())
+    }
+
     pub fn palette(&mut self, area: LightingArea) -> Result<Vec<Rgb>> {
         decode_lighting_palette(&self.request(encode_lighting_palette_get(area)?)?)
     }

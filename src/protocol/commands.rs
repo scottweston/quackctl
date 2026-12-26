@@ -49,6 +49,11 @@ pub const PERF_AXIS_DATA: u8 = 3;
 
 pub const LIGHT_READ: u8 = 1;
 pub const LIGHT_WRITE: u8 = 2;
+pub const LIGHT_CUSTOM_READ: u8 = 3;
+pub const LIGHT_CUSTOM_WRITE: u8 = 4;
+pub const LIGHT_KEYS_PER_PAGE: usize = 15;
+pub const LIGHT_KEY_COUNT: usize = crate::layout::MATRIX_ROWS as usize * MATRIX_COLS;
+pub const LIGHT_PAGE_COUNT: usize = LIGHT_KEY_COUNT.div_ceil(LIGHT_KEYS_PER_PAGE);
 pub const LIGHT_CFG_BASE: u8 = 0;
 pub const LIGHT_CFG_PALETTE: u8 = 1;
 pub const LIGHT_CFG_CORRECTION: u8 = 2;

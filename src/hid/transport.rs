@@ -22,7 +22,7 @@ pub trait HidTransport: Send {
                 Some(response) if response.matches(request.category(), request.command()) => {
                     // Only match selectors present in the corresponding read replies.
                     let end = match (request.category(), request.command()) {
-                        (CAT_LIGHTING, LIGHT_READ)
+                        (CAT_LIGHTING, LIGHT_READ | LIGHT_CUSTOM_READ)
                         | (CAT_LAYOUT, LAYOUT_GET_ROW)
                         | (CAT_PERFORMANCE, PERF_GET)
                         | (CAT_MACRO, MACRO_GET) => 4,
