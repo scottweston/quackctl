@@ -73,7 +73,7 @@ impl<T: HidTransport> Keyboard<T> {
             .and_then(|packet| decode_lighting_areas(&packet))
         {
             Ok(areas) if !areas.is_empty() => areas,
-            _ => return self.probe_lighting_areas(),
+            _ => self.probe_lighting_areas()?,
         };
         self.areas = Some(areas.clone());
         Ok(areas)
@@ -94,30 +94,19 @@ impl<T: HidTransport> Keyboard<T> {
                 Err(_) => break,
             }
         }
-        if areas.is_empty() {
-            return Err(Error::msg("keyboard did not report any lighting areas"));
-        }
         Ok(areas)
     }
 
     pub fn resolve_lighting_areas(&mut self, target: LightingTarget) -> Result<Vec<LightingArea>> {
         Self::select_areas(&self.lighting_areas()?, target)
     }
+
     fn select_areas(
         detected: &[LightingAreaInfo],
         target: LightingTarget,
     ) -> Result<Vec<LightingArea>> {
         match target {
-            LightingTarget::All => {
-                let mut areas = Vec::new();
-                for info in detected {
-                    areas.push(info.area()?);
-                }
-                if areas.is_empty() {
-                    areas.push(LightingArea::Keyboard);
-                }
-                Ok(areas)
-            }
+            LightingTarget::All => detected.iter().map(LightingAreaInfo::area).collect(),
             LightingTarget::Area(area) => {
                 if detected.iter().any(|info| info.index == area.as_u8()) {
                     Ok(vec![area])

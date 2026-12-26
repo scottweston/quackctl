@@ -153,7 +153,7 @@ pub fn load_full_config(path: &Path) -> Result<FullConfig> {
     }
 }
 
-/// A fully parsed update, safe to apply without further user input validation.
+/// Parsed lighting fields shared by file and HTTP updates.
 #[derive(Default)]
 pub struct LightingUpdate {
     pub on: Option<bool>,

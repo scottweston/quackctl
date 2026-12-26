@@ -494,3 +494,26 @@ fn apply_lighting_file(
     kb.apply_lighting(target, &update)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quackctl::protocol::LightingArea;
+    #[test]
+    fn file_color_respects_off_and_invalid_color_leaves_state_alone() {
+        let mut kb = open_keyboard(true).unwrap();
+        let mut cfg = LightingConfig {
+            on: Some(false),
+            color: Some("#102030".into()),
+            ..Default::default()
+        };
+        apply_lighting_file(&mut kb, &cfg).unwrap();
+        cfg.on = Some(true);
+        cfg.color = Some("invalid".into());
+        assert!(apply_lighting_file(&mut kb, &cfg).is_err());
+        for area in [LightingArea::Keyboard, LightingArea::Decorate1] {
+            assert!(!kb.lighting(area).unwrap().open);
+            assert_eq!(kb.palette(area).unwrap()[0].hex(), "#102030");
+        }
+    }
+}

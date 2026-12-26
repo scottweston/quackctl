@@ -170,3 +170,11 @@ fn missing_axis_read_prevents_write() {
         .set_performance(0, 0, &Performance::default())
         .is_err());
 }
+
+#[test]
+fn macro_read_rejects_missing_actions() {
+    let mut mock = MockTransport::new();
+    mock.macro_modes[0].valid = true;
+    mock.macro_modes[0].action_count = 1;
+    assert!(Keyboard::new(mock).macro_actions(0).is_err());
+}
