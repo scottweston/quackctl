@@ -287,10 +287,14 @@ Palette:
 
 Colour correction is `05 01/02 area 02` plus `R, G, B`.
 
-Custom / per-key colour uses command `4` (write custom) and `3` (read back),
-with 15 keys per page as `B, G, R, flag`. Direct-drive preview uses command
-`5`. `quackctl` currently implements base + palette; per-key custom frames are
-documented here for a later hardware pass.
+Per-key lighting uses `05 03 00 page` to read and `05 04 00 page` to write
+the main keyboard. The configurator flattens the 6×21 key matrix in row
+order, independently of the dimensions returned by zone enumeration. Pages
+0–8 hold up to 15 entries each starting at byte 4. Each entry is
+`B, G, R, flag` with `FF` for an override and `00` to inherit the effect.
+The TUI reads the page before editing one entry and preserves the other
+bytes. Clearing only resets the flag. Direct-drive preview (command 5) is
+unused. The Lighting pane has been tested on a physical keyboard.
 
 Effect indices from the configurator enums:
 

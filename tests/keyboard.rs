@@ -178,3 +178,30 @@ fn macro_read_rejects_missing_actions() {
     mock.macro_modes[0].action_count = 1;
     assert!(Keyboard::new(mock).macro_actions(0).is_err());
 }
+
+#[test]
+fn custom_lighting_preserves_neighbours_and_last_page_padding() {
+    let mut mock = MockTransport::new();
+    mock.custom_pages[8].fill(0x42);
+    mock.custom_pages[8][..4].copy_from_slice(&[3, 2, 1, 255]);
+    let mut kb = Keyboard::new(mock);
+    let keys = kb.key_lighting().unwrap();
+    assert_eq!(keys.len(), 126);
+    assert_eq!(keys[120], Some(Rgb { r: 1, g: 2, b: 3 }));
+    assert_eq!(keys[125], None);
+
+    kb.transport_mut().custom_pages[8][7] = 255;
+    let mut expected = kb.transport_mut().custom_pages[8];
+    kb.set_key_lighting(5, 20, Some(Rgb { r: 4, g: 5, b: 6 }))
+        .unwrap();
+    expected[20..24].copy_from_slice(&[6, 5, 4, 255]);
+    assert_eq!(kb.transport_mut().custom_pages[8], expected);
+    let writes = &kb.transport_mut().writes;
+    assert_eq!(&writes[9].data[..4], &[5, 3, 0, 8]);
+    assert_eq!(&writes[10].data[..4], &[5, 4, 0, 8]);
+    kb.set_key_lighting(5, 20, None).unwrap();
+    expected[23] = 0;
+    assert_eq!(kb.transport_mut().custom_pages[8], expected);
+    assert!(kb.set_key_lighting(0, 21, None).is_err());
+    assert!(kb.set_key_lighting(6, 0, None).is_err());
+}

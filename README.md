@@ -116,7 +116,7 @@ quackctl tui
 quackctl --mock tui
 ```
 
-The Keymap and Hall-effect panes draw the OK-HE-75 as a virtual 75% keyboard
+The Lighting, Keymap and Hall-effect panes draw the OK-HE-75 as a virtual 75% keyboard
 (function row, exploded navigation cluster, and volume knob). Geometry comes
 from the keyboard when `03 05` reports a complete map; otherwise the TUI uses
 the built-in layout reconstructed from the board photos and the official
@@ -132,11 +132,20 @@ configurator.
 | `Esc` | Close the inspector and return to keyboard navigation |
 | `t` | Toggle fixed / rapid-trigger on the Hall-effect pane |
 | `o` / `f` | Lighting on / off (selected area, default all) |
+| `Enter` on Lighting | Type six hex digits (e.g. `3366FF`), then `Enter` to save or `Esc` to cancel |
+| `Delete` on Lighting | Remove the selected key’s override and restore the area effect |
 | `+` / `-` | Brightness |
+| `,` / `.` | Decrease / increase effect speed |
 | `m` | Next lighting mode |
 | `r` | Rainbow mode |
 | `[` / `]` | Previous / next lighting area on the Lighting pane (`all`, `main`, `decorative1`, …) |
 | `q` | Quit |
+
+Lighting reads the keyboard’s saved overrides. A key override applies to its
+physical position across layers, even when a decorative area is selected for
+the area controls. The preview scales colours by main keyboard brightness
+and approximates multicolour effects with a static palette pattern. The
+selected key shows the original RGB value before dimming.
 
 The TUI refreshes the active status, lighting or performance pane every
 three seconds while idle. Macros load one slot at a time on entry. Press

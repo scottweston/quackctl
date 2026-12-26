@@ -49,6 +49,7 @@ pub struct MockTransport {
     pub lighting: LightingBase,
     pub lightings: Vec<LightingBase>,
     pub lighting_areas: Vec<LightingAreaInfo>,
+    pub custom_pages: [[u8; REPORT_LEN - 4]; LIGHT_PAGE_COUNT],
     pub palette: Vec<Rgb>,
     pub palettes: Vec<Vec<Rgb>>,
     pub keymap: Vec<Vec<u16>>,
@@ -147,6 +148,7 @@ impl MockTransport {
                     cols: 20,
                 },
             ],
+            custom_pages: [[0; REPORT_LEN - 4]; LIGHT_PAGE_COUNT],
             palette: default_palette(),
             palettes: vec![default_palette(), default_palette()],
             keymap,
@@ -231,6 +233,19 @@ impl MockTransport {
                     basic,
                     0,
                 ])?);
+            }
+            (CAT_LIGHTING, LIGHT_CUSTOM_READ | LIGHT_CUSTOM_WRITE) => {
+                let page = self
+                    .custom_pages
+                    .get_mut(request.data[3] as usize)
+                    .ok_or_else(|| crate::Error::InvalidPacket("invalid lighting page".into()))?;
+                let mut reply = request.clone();
+                if cmd == LIGHT_CUSTOM_WRITE {
+                    page.copy_from_slice(&request.data[4..]);
+                } else {
+                    reply.data[4..].copy_from_slice(page);
+                }
+                self.reply(reply);
             }
             (CAT_LIGHTING, LIGHT_READ) => {
                 let area = request.data[2] as usize;
