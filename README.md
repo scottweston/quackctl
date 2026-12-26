@@ -91,6 +91,20 @@ quackctl perf set 1 0 --actuation 1.5 --rapid-trigger --rt-press 0.3 --rt-releas
 quackctl apply examples/lighting.toml
 ```
 
+### Back up and restore
+
+```bash
+quackctl keymap dump --layer 0 --rows 6 > layer0.json
+quackctl macro dump 0 > macro0.json
+quackctl keymap apply layer0.json
+quackctl macro apply macro0.json
+```
+
+Keep the `.json` extension so that `apply` selects the JSON parser. The dump
+format has changed. Keymaps now contain `layer` and a list of `keys` with
+row, column and keycode. Macro files contain `id`, `mode`, `repeat` and
+`actions`. Applying an empty macro clears that slot.
+
 Use `--mock` (or `QUACKCTL_MOCK=1`) to exercise the CLI, TUI, and daemon
 without a keyboard attached.
 
@@ -124,6 +138,9 @@ configurator.
 | `[` / `]` | Previous / next lighting area on the Lighting pane (`all`, `main`, `decorative1`, …) |
 | `q` | Quit |
 
+The TUI reads the active status, lighting, macro or performance pane every
+three seconds while idle. It refreshes on pane changes and after edits.
+
 If the terminal is smaller than 72×22, the TUI shows a resize notice instead of
 clipping the keyboard.
 
@@ -141,6 +158,13 @@ quackctl daemon
 Default bind address is `127.0.0.1:8787`. Override with `--bind` or the config
 file. If `token` is set, requests except `GET /health` need
 `Authorization: Bearer <token>`.
+
+A missing default configuration file is optional. An invalid or unreadable
+configuration file, or a missing explicit `--config` file, stops startup.
+
+The daemon opens the keyboard on demand. After disconnection it tries to
+open the keyboard again on the next device request. Check `/status` for
+connectivity. The `/health` endpoint reports whether the service is running.
 
 ### systemd user unit
 
@@ -165,6 +189,11 @@ systemctl --user enable --now quackctl.service
 | `POST` | `/lighting/speed` | `{"speed": 20}` plus optional `"area"` |
 | `POST` | `/lighting/color` | `{"color": "#3366FF"}` plus optional `"area"` |
 | `POST` | `/lighting` | any of `on`, `brightness`, `mode`, `speed`, `color`, `area` |
+
+In a combined update, explicit `on: false` keeps lights off even when
+brightness, mode or color changes. Invalid modes and colors return HTTP 400
+before any changes. A device error can leave some zones updated. Check
+`/status` before retrying.
 
 Existing Home Assistant `rest_command` calls that omit `area` now update
 **every** detected lighting zone, so night-time dim/off also covers the

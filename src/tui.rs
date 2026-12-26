@@ -14,10 +14,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs, Widget};
+use ratatui::widgets::{Block, Borders, Paragraph, Tabs, Widget};
 use ratatui::Terminal;
 use std::io::{self, stdout};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MIN_WIDTH: u16 = 72;
 const MIN_HEIGHT: u16 = 22;
@@ -86,6 +86,7 @@ pub(crate) enum FocusMode {
 pub(crate) struct UiState {
     pub tab: Tab,
     pub message: String,
+    panel: String,
     pub layer: u8,
     pub focus: usize,
     pub mode: FocusMode,
@@ -102,6 +103,7 @@ impl UiState {
         Self {
             tab: Tab::Status,
             message: "Ready".into(),
+            panel: String::new(),
             layer: 0,
             focus,
             mode: FocusMode::Keyboard,
@@ -171,15 +173,24 @@ fn event_loop(
     refresh_keymap(keyboard, &mut ui);
     refresh_lighting_targets(keyboard, &mut ui);
 
+    let mut refresh_at = Instant::now();
     loop {
-        terminal.draw(|frame| draw(frame, keyboard, &ui))?;
-        if event::poll(Duration::from_millis(200))? {
+        if Instant::now() >= refresh_at {
+            refresh_panel(keyboard, &mut ui);
+            refresh_at = Instant::now() + Duration::from_secs(3);
+        }
+        terminal.draw(|frame| draw(frame, &ui))?;
+        if event::poll(refresh_at.saturating_duration_since(Instant::now()))? {
             if let Event::Key(key) = event::read()? {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
+                let prev = ui.tab;
                 if handle_key(keyboard, &mut ui, key)? == EventResult::Quit {
                     break;
+                }
+                if prev != ui.tab || matches!(ui.tab, Tab::Lighting | Tab::Performance) {
+                    refresh_at = Instant::now();
                 }
             }
         }
@@ -450,11 +461,17 @@ fn toggle_rapid_trigger(keyboard: &mut Keyboard<Box<dyn HidTransport>>, ui: &mut
     }
 }
 
-pub(crate) fn draw(
-    frame: &mut ratatui::Frame,
-    keyboard: &mut Keyboard<Box<dyn HidTransport>>,
-    ui: &UiState,
-) {
+fn refresh_panel(keyboard: &mut Keyboard<Box<dyn HidTransport>>, ui: &mut UiState) {
+    ui.panel = match ui.tab {
+        Tab::Status => read_status(keyboard),
+        Tab::Lighting => read_lighting(keyboard, ui),
+        Tab::Macros => read_macros(keyboard),
+        Tab::Performance => read_performance(keyboard, ui),
+        Tab::Keymap => String::new(),
+    };
+}
+
+pub(crate) fn draw(frame: &mut ratatui::Frame, ui: &UiState) {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let notice = format!(
@@ -493,11 +510,20 @@ pub(crate) fn draw(
     frame.render_widget(tabs, chunks[0]);
 
     match ui.tab {
-        Tab::Status => draw_status(frame, keyboard, chunks[1]),
-        Tab::Lighting => draw_lighting(frame, keyboard, ui, chunks[1]),
         Tab::Keymap => draw_keymap(frame, ui, chunks[1]),
-        Tab::Macros => draw_macros(frame, keyboard, chunks[1]),
-        Tab::Performance => draw_performance(frame, keyboard, ui, chunks[1]),
+        Tab::Performance => draw_performance(frame, ui, chunks[1]),
+        tab => {
+            let title = if tab == Tab::Status {
+                "Device"
+            } else {
+                tab.title()
+            };
+            frame.render_widget(
+                Paragraph::new(ui.panel.as_str())
+                    .block(Block::default().borders(Borders::ALL).title(title)),
+                chunks[1],
+            );
+        }
     }
 
     frame.render_widget(
@@ -537,12 +563,8 @@ fn help_text(ui: &UiState) -> String {
     }
 }
 
-fn draw_status(
-    frame: &mut ratatui::Frame,
-    keyboard: &mut Keyboard<Box<dyn HidTransport>>,
-    area: Rect,
-) {
-    let text = match keyboard.status() {
+fn read_status(keyboard: &mut Keyboard<Box<dyn HidTransport>>) -> String {
+    match keyboard.status() {
         Ok(status) => format!(
             "Protocol {}\nBoard {:08X}  type {}/{}\nFirmware {}\nMagnetic {}  RGB {}  Knob {}\n{}\nProfile {}  sleep {} min",
             status.protocol.dotted(),
@@ -558,11 +580,7 @@ fn draw_status(
             status.sleep_minutes
         ),
         Err(err) => format!("Unable to read device: {err}"),
-    };
-    frame.render_widget(
-        Paragraph::new(text).block(Block::default().borders(Borders::ALL).title("Device")),
-        area,
-    );
+    }
 }
 
 fn format_lighting_areas(areas: &[crate::protocol::commands::LightingAreaStatus]) -> String {
@@ -587,13 +605,8 @@ fn format_lighting_areas(areas: &[crate::protocol::commands::LightingAreaStatus]
         .join("\n")
 }
 
-fn draw_lighting(
-    frame: &mut ratatui::Frame,
-    keyboard: &mut Keyboard<Box<dyn HidTransport>>,
-    ui: &UiState,
-    area: Rect,
-) {
-    let text = match keyboard.lighting_status(LightingTarget::All) {
+fn read_lighting(keyboard: &mut Keyboard<Box<dyn HidTransport>>, ui: &UiState) -> String {
+    match keyboard.lighting_status(LightingTarget::All) {
         Ok(areas) => {
             let selected = ui.lighting_target.as_arg();
             let mut lines = vec![format!("Selected: {selected}"), "Areas:".into()];
@@ -624,32 +637,24 @@ fn draw_lighting(
             lines.join("\n")
         }
         Err(err) => err.to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(text).block(Block::default().borders(Borders::ALL).title("Lighting")),
-        area,
-    );
+    }
 }
 
-fn draw_macros(
-    frame: &mut ratatui::Frame,
-    keyboard: &mut Keyboard<Box<dyn HidTransport>>,
-    area: Rect,
-) {
-    let mut items = Vec::new();
+fn read_macros(keyboard: &mut Keyboard<Box<dyn HidTransport>>) -> String {
+    let mut rows = Vec::new();
     for id in 0..16 {
         match keyboard.macro_mode(id) {
-            Ok(mode) => items.push(ListItem::new(format!(
+            Ok(mode) => rows.push(format!(
                 "M{id:02} valid={} actions={} repeat={} mode={}",
                 mode.valid, mode.action_count, mode.repeat, mode.mode
-            ))),
-            Err(err) => items.push(ListItem::new(format!("M{id:02} {err}"))),
+            )),
+            Err(err) => {
+                rows.push(format!("M{id:02} {err}"));
+                break;
+            }
         }
     }
-    frame.render_widget(
-        List::new(items).block(Block::default().borders(Borders::ALL).title("Macros")),
-        area,
-    );
+    rows.join("\n")
 }
 
 fn draw_keymap(frame: &mut ratatui::Frame, ui: &UiState, area: Rect) {
@@ -669,12 +674,7 @@ fn draw_keymap(frame: &mut ratatui::Frame, ui: &UiState, area: Rect) {
     frame.render_widget(inspector_paragraph(ui, false), chunks[1]);
 }
 
-fn draw_performance(
-    frame: &mut ratatui::Frame,
-    keyboard: &mut Keyboard<Box<dyn HidTransport>>,
-    ui: &UiState,
-    area: Rect,
-) {
+fn draw_performance(frame: &mut ratatui::Frame, ui: &UiState, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(8), Constraint::Length(7)])
@@ -687,7 +687,15 @@ fn draw_performance(
         ),
         chunks[0],
     );
-    let details = match ui.selected_key() {
+    frame.render_widget(
+        Paragraph::new(ui.panel.as_str())
+            .block(Block::default().borders(Borders::ALL).title("Selected key")),
+        chunks[1],
+    );
+}
+
+fn read_performance(keyboard: &mut Keyboard<Box<dyn HidTransport>>, ui: &UiState) -> String {
+    match ui.selected_key() {
         Some(key) => match keyboard.performance(key.row, key.col) {
             Ok(perf) => format!(
                 "Key {}  r{} c{}  layer {}\nKeycode {}  {}\nMode: {}\nActuation: {:.2} mm   RT press: {:.2} mm   RT release: {:.2} mm\nPress deadzone: {:.2} mm   Release deadzone: {:.2} mm",
@@ -707,11 +715,7 @@ fn draw_performance(
             Err(err) => err.to_string(),
         },
         None => "No key selected".into(),
-    };
-    frame.render_widget(
-        Paragraph::new(details).block(Block::default().borders(Borders::ALL).title("Selected key")),
-        chunks[1],
-    );
+    }
 }
 
 fn inspector_paragraph(ui: &UiState, _performance: bool) -> Paragraph<'_> {
@@ -995,7 +999,7 @@ mod tests {
         refresh_keymap(&mut kb, &mut ui);
 
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        terminal.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("Esc"), "{text}");
         assert!(text.contains("Space"), "{text}");
@@ -1004,7 +1008,7 @@ mod tests {
         assert!(text.contains('A'), "{text}");
 
         let mut standard = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        standard.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
+        standard.draw(|frame| draw(frame, &ui)).unwrap();
         let standard_text = buffer_text(&standard);
         assert!(standard_text.contains("Esc"), "{standard_text}");
         assert!(standard_text.contains("0x0004"), "{standard_text}");
@@ -1014,7 +1018,7 @@ mod tests {
         );
 
         let mut small = Terminal::new(TestBackend::new(40, 12)).unwrap();
-        small.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
+        small.draw(|frame| draw(frame, &ui)).unwrap();
         let notice = buffer_text(&small);
         assert!(notice.contains("Terminal too small"), "{notice}");
     }
@@ -1024,15 +1028,17 @@ mod tests {
         let mut kb = mock_keyboard();
         let mut ui = UiState::new(load_layout(&mut kb));
         ui.tab = Tab::Lighting;
+        refresh_panel(&mut kb, &mut ui);
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        terminal.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let lighting = buffer_text(&terminal);
         assert!(lighting.contains("brightness"), "{lighting}");
         assert!(lighting.contains("decorative1"), "{lighting}");
         assert!(lighting.contains("Main Keyboard"), "{lighting}");
 
         ui.tab = Tab::Macros;
-        terminal.draw(|frame| draw(frame, &mut kb, &ui)).unwrap();
+        refresh_panel(&mut kb, &mut ui);
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
         assert!(buffer_text(&terminal).contains("M00"));
     }
 }
