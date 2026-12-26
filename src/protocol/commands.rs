@@ -584,7 +584,7 @@ pub fn encode_key_row_set(layer: u8, row: u8, keycodes: &[u16]) -> Result<Packet
 }
 
 pub fn decode_key_row(packet: &Packet) -> Result<(u8, u8, Vec<u16>)> {
-    expect(packet, CAT_LAYOUT, LAYOUT_GET_ROW, 4)?;
+    expect(packet, CAT_LAYOUT, LAYOUT_GET_ROW, 4 + MATRIX_COLS * 2)?;
     let mut codes = Vec::with_capacity(MATRIX_COLS);
     for i in 0..MATRIX_COLS {
         let off = 4 + i * 2;
@@ -611,6 +611,7 @@ pub fn decode_layout_style(packet: &Packet, row: u8) -> Result<Vec<KeyStyle>> {
     if packet.data[2] == 0xFF {
         return Ok(Vec::new());
     }
+    packet.require(3 + MATRIX_COLS * 2)?;
     let mut keys = Vec::new();
     for col in 0..MATRIX_COLS {
         let off = 3 + col * 2;
@@ -726,7 +727,7 @@ pub fn decode_macro_page(packet: &Packet) -> Result<(u8, u8, Vec<MacroAction>)> 
     expect(packet, CAT_MACRO, MACRO_GET, 4)?;
     let mut actions = Vec::new();
     let mut off = 4;
-    while off + 3 < 64 {
+    while off + 3 < packet.payload().len() {
         let packed = u32::from_le_bytes([
             packet.data[off],
             packet.data[off + 1],
@@ -798,6 +799,7 @@ pub fn decode_lighting_areas(packet: &Packet) -> Result<Vec<LightingAreaInfo>> {
             "lighting area count {total} does not fit in a HID report"
         )));
     }
+    packet.require(need)?;
     let mut areas = Vec::with_capacity(total);
     for i in 0..total {
         let off = 4 + i * 4;
@@ -824,12 +826,7 @@ pub fn encode_rate_get() -> Result<Packet> {
 }
 
 fn expect(packet: &Packet, category: u8, command: u8, min_len: usize) -> Result<()> {
-    if packet.data.len() < min_len {
-        return Err(Error::ShortResponse {
-            got: packet.data.len(),
-            need: min_len,
-        });
-    }
+    packet.require(min_len)?;
     if !packet.matches(category, command) {
         return Err(Error::UnexpectedResponse {
             expected_category: category,

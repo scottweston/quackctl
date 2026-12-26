@@ -423,7 +423,14 @@ impl MockTransport {
                 r.data[1] = MACRO_GET;
                 let (_, _, actions) = decode_macro_page(&r)?;
                 if let Some(slot) = self.macros.get_mut(id) {
-                    *slot = actions;
+                    let offset = usize::from(request.data[3]);
+                    if offset > slot.len() {
+                        return Err(crate::Error::InvalidPacket(
+                            "non-contiguous macro page".into(),
+                        ));
+                    }
+                    slot.truncate(offset);
+                    slot.extend(actions);
                 }
                 self.reply(request.clone());
             }
