@@ -20,7 +20,10 @@ jobs:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        run: cargo build --release --target x86_64-unknown-linux-gnu
+        run: |
+          export QUACKCTL_VERSION="${GITHUB_REF_NAME#v}"
+          cargo build --release --target x86_64-unknown-linux-gnu
+          target/x86_64-unknown-linux-gnu/release/quackctl -V | grep -Fx "quackctl $QUACKCTL_VERSION"
       - name: Package
         run: |
           VERSION="${GITHUB_REF_NAME}"

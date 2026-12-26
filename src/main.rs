@@ -15,7 +15,7 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(
     name = "quackctl",
-    version,
+    version = env!("QUACKCTL_VERSION"),
     about = "Offline control for the Ducky OK-HE-75"
 )]
 struct Cli {
