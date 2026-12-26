@@ -83,17 +83,15 @@ impl<T: HidTransport> Keyboard<T> {
         let mut areas = Vec::new();
         for index in 0..MAX_LIGHTING_AREAS {
             let area = LightingArea::from_u8(index)?;
-            if self.lighting(area).is_ok() {
-                areas.push(LightingAreaInfo {
+            match self.lighting(area) {
+                Ok(_) => areas.push(LightingAreaInfo {
                     index,
                     effect_count: 0,
                     rows: 0,
                     cols: 0,
-                });
-            } else if index == 0 {
-                return Err(Error::msg("keyboard did not report any lighting areas"));
-            } else {
-                break;
+                }),
+                Err(err) if index == 0 => return Err(err),
+                Err(_) => break,
             }
         }
         if areas.is_empty() {

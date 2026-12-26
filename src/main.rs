@@ -4,7 +4,7 @@ use quackctl::config::{
     load_app_config, load_full_config, parse_toml_file, FullConfig, KeymapConfig, LightingConfig,
     MacroFile, PerformanceFile,
 };
-use quackctl::daemon::{serve, state_from_config};
+use quackctl::daemon::{reconnecting_state, serve};
 use quackctl::hid::{format_device_line, list_candidates, list_known_vid_interfaces};
 use quackctl::protocol::commands::{
     lighting_mode_name, parse_lighting_mode, LightingAreaStatus, LightingTarget, Rgb,
@@ -249,8 +249,7 @@ async fn main() -> Result<()> {
             if let Some(token) = token {
                 daemon_cfg.token = Some(token);
             }
-            let kb = open_keyboard(mock)?;
-            let state = state_from_config(kb, &daemon_cfg);
+            let state = reconnecting_state(&daemon_cfg, move || open_keyboard(mock));
             serve(state, &daemon_cfg.bind).await?;
         }
     }
