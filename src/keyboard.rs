@@ -255,15 +255,9 @@ impl<T: HidTransport> Keyboard<T> {
         let mut keys = Vec::with_capacity(LIGHT_KEY_COUNT);
         for page in 0..LIGHT_PAGE_COUNT {
             let packet = self.key_lighting_page(page)?;
-            for slot in packet.data[4..]
-                .chunks_exact(4)
-                .take(LIGHT_KEY_COUNT - keys.len())
-            {
-                keys.push((slot[3] == 0xff).then_some(Rgb {
-                    r: slot[2],
-                    g: slot[1],
-                    b: slot[0],
-                }));
+            let (slots, _) = packet.data[4..].as_chunks::<4>();
+            for &[b, g, r, flag] in slots.iter().take(LIGHT_KEY_COUNT - keys.len()) {
+                keys.push((flag == 0xff).then_some(Rgb { r, g, b }));
             }
         }
         Ok(keys)
