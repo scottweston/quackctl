@@ -473,7 +473,14 @@ impl MockTransport {
                 self.reply(Packet::encode(&fields)?);
             }
             (CAT_GLOBAL, G_MACRO_SPACE) => {
-                self.reply(Packet::encode(&[CAT_GLOBAL, G_MACRO_SPACE, 0, 16, 0, 4])?);
+                self.reply(Packet::encode(&[
+                    CAT_GLOBAL,
+                    G_MACRO_SPACE,
+                    0,
+                    self.macro_modes.len() as u8,
+                    0,
+                    4,
+                ])?);
             }
             (CAT_GLOBAL, G_SYSTEM) | (CAT_GLOBAL, G_RATE) => {
                 self.reply(Packet::encode(&[cat, cmd, request.data[2], 0])?);

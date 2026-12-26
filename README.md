@@ -138,8 +138,10 @@ configurator.
 | `[` / `]` | Previous / next lighting area on the Lighting pane (`all`, `main`, `decorative1`, …) |
 | `q` | Quit |
 
-The TUI reads the active status, lighting, macro or performance pane every
-three seconds while idle. It refreshes on pane changes and after edits.
+The TUI refreshes the active status, lighting or performance pane every
+three seconds while idle. Macros load one slot at a time on entry. Press
+`r` in Macros to reload the list or retry a failed read. Tab can switch
+panes while the list loads.
 
 If the terminal is smaller than 72×22, the TUI shows a resize notice instead of
 clipping the keyboard.

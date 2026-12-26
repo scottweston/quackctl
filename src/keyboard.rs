@@ -353,6 +353,25 @@ impl<T: HidTransport> Keyboard<T> {
         Ok(())
     }
 
+    // Interactive previews get one short attempt. Explicit operations still use
+    // the normal timeout and retries, including reads made before writes.
+    fn preview(&mut self, request: Packet) -> Result<Packet> {
+        self.transport
+            .transact(&request, Duration::from_millis(100))
+    }
+
+    pub(crate) fn preview_macro_count(&mut self) -> Result<u8> {
+        decode_macro_count(&self.preview(encode_macro_space()?)?)
+    }
+
+    pub(crate) fn preview_macro_mode(&mut self, id: u8) -> Result<MacroMode> {
+        decode_macro_mode(&self.preview(encode_macro_mode_get(id)?)?)
+    }
+
+    pub(crate) fn preview_performance(&mut self, row: u8, col: u8) -> Result<Performance> {
+        decode_performance(&self.preview(encode_performance_get(row, col)?)?)
+    }
+
     pub fn macro_mode(&mut self, macro_id: u8) -> Result<MacroMode> {
         decode_macro_mode(&self.request(encode_macro_mode_get(macro_id)?)?)
     }

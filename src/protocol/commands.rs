@@ -817,6 +817,11 @@ pub fn encode_macro_space() -> Result<Packet> {
     Packet::encode(&[CAT_GLOBAL, G_MACRO_SPACE, 0])
 }
 
+pub fn decode_macro_count(packet: &Packet) -> Result<u8> {
+    expect(packet, CAT_GLOBAL, G_MACRO_SPACE, 4)?;
+    Ok(packet.data[3])
+}
+
 pub fn encode_system_get() -> Result<Packet> {
     Packet::encode(&[CAT_GLOBAL, G_SYSTEM, RW_READ])
 }
