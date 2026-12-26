@@ -86,6 +86,9 @@ pub fn parse_keycode(input: &str) -> Result<u16> {
     if raw.is_empty() {
         return Err(Error::Config("keycode is empty".into()));
     }
+    if let Some((code, _)) = NAMED_KEYS.iter().find(|(_, name)| *name == raw) {
+        return Ok(*code);
+    }
     if let Some(code) = parse_hex(raw) {
         return Ok(code);
     }
@@ -93,6 +96,9 @@ pub fn parse_keycode(input: &str) -> Result<u16> {
         return Ok(code);
     }
     let needle = normalize_name(raw);
+    if needle.is_empty() {
+        return Err(Error::Config(format!("unknown keycode '{raw}'")));
+    }
     for (code, name) in NAMED_KEYS {
         if normalize_name(name) == needle {
             return Ok(*code);
@@ -169,11 +175,11 @@ fn parse_combo(raw: &str) -> Option<u16> {
             "shift" | "lshift" | "rshift" | "leftshift" | "rightshift" => mods |= 2,
             "alt" | "lalt" | "ralt" | "leftalt" | "rightalt" => mods |= 4,
             "win" | "gui" | "lgui" | "rgui" | "leftwin" | "rightwin" | "super" => mods |= 8,
-            other => {
+            _ => {
                 if key.is_some() {
                     return None;
                 }
-                key = parse_keycode(other).ok();
+                key = Some(parse_keycode(part).ok()?);
             }
         }
     }
@@ -386,6 +392,13 @@ const ALIASES: &[(&str, u16)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn names_round_trip() {
+        for &(code, name) in NAMED_KEYS {
+            assert_eq!(parse_keycode(name).unwrap(), code, "{name}");
+        }
+        assert_eq!(parse_keycode("Ctrl+.").unwrap(), 0x1137);
+    }
 
     #[test]
     fn hex_and_human_readable_names() {

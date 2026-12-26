@@ -282,7 +282,7 @@ pub struct Rgb {
 impl Rgb {
     pub fn parse(text: &str) -> Result<Self> {
         let t = text.trim().trim_start_matches('#');
-        if t.len() == 6 {
+        if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
             let r = u8::from_str_radix(&t[0..2], 16)
                 .map_err(|_| Error::Config(format!("invalid color '{text}'")))?;
             let g = u8::from_str_radix(&t[2..4], 16)
@@ -1062,4 +1062,10 @@ mod tests {
         assert!((keys[0].y - 5.25).abs() < f32::EPSILON);
         assert_eq!(keys[0].size, 9);
     }
+}
+
+#[test]
+fn color_syntax() {
+    assert!(Rgb::parse("1é234").is_err());
+    assert_eq!(Rgb::parse("10,0,0").unwrap().r, 10);
 }

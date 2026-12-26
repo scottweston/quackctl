@@ -81,22 +81,7 @@ fn default_repeat() -> u16 {
     1
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct MacroActionConfig {
-    pub press: bool,
-    pub delay_ms: u16,
-    pub keycode: u16,
-}
-
-impl From<&MacroActionConfig> for MacroAction {
-    fn from(value: &MacroActionConfig) -> Self {
-        Self {
-            press: value.press,
-            delay_ms: value.delay_ms,
-            keycode: value.keycode,
-        }
-    }
-}
+pub type MacroActionConfig = MacroAction;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct PerformanceFile {
@@ -135,13 +120,15 @@ pub fn default_config_path() -> PathBuf {
 }
 
 pub fn load_app_config(path: Option<&Path>) -> Result<AppConfig> {
-    let path = path
-        .map(Path::to_path_buf)
-        .unwrap_or_else(default_config_path);
-    if !path.exists() {
-        return Ok(AppConfig::default());
+    if let Some(path) = path {
+        return parse_toml_file(path);
     }
-    parse_toml_file(&path)
+    match parse_toml_file(&default_config_path()) {
+        Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(AppConfig::default())
+        }
+        result => result,
+    }
 }
 
 pub fn parse_toml_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
@@ -166,37 +153,67 @@ pub fn load_full_config(path: &Path) -> Result<FullConfig> {
     }
 }
 
+/// A fully parsed update, safe to apply without further user input validation.
+#[derive(Default)]
+pub struct LightingUpdate {
+    pub on: Option<bool>,
+    pub brightness: Option<u8>,
+    pub mode: Option<u8>,
+    pub speed: Option<u8>,
+    pub direction_forward: Option<bool>,
+    pub color: Option<Rgb>,
+}
+
+impl TryFrom<&LightingConfig> for LightingUpdate {
+    type Error = Error;
+    fn try_from(cfg: &LightingConfig) -> Result<Self> {
+        Ok(Self {
+            on: cfg.on,
+            brightness: cfg.brightness,
+            speed: cfg.speed,
+            mode: cfg.mode.as_deref().map(parse_lighting_mode).transpose()?,
+            direction_forward: cfg.direction.as_ref().map(|direction| {
+                !matches!(
+                    direction.to_ascii_lowercase().as_str(),
+                    "backward" | "reverse" | "1"
+                )
+            }),
+            color: lighting_color(cfg)?,
+        })
+    }
+}
+
+impl LightingUpdate {
+    pub fn apply(&self, next: &mut LightingBase) {
+        if let Some(on) = self.on {
+            next.open = on;
+        }
+        if let Some(value) = self.brightness {
+            next.luminance = value.min(100);
+        }
+        if let Some(mode) = self.mode {
+            next.mode = mode;
+        }
+        if let Some(speed) = self.speed {
+            next.speed = speed.min(100);
+        }
+        if let Some(forward) = self.direction_forward {
+            next.direction_forward = forward;
+        }
+        if self.color.is_some() {
+            next.select_static_color = 1;
+        }
+    }
+}
+
 pub fn apply_lighting_config(current: &LightingBase, cfg: &LightingConfig) -> Result<LightingBase> {
     let mut next = current.clone();
-    if let Some(on) = cfg.on {
-        next.open = on;
-    }
-    if let Some(brightness) = cfg.brightness {
-        next.luminance = brightness.min(100);
-    }
-    if let Some(mode) = &cfg.mode {
-        next.mode = parse_lighting_mode(mode)?;
-    }
-    if let Some(speed) = cfg.speed {
-        next.speed = speed.min(100);
-    }
-    if let Some(direction) = &cfg.direction {
-        next.direction_forward = !matches!(
-            direction.to_ascii_lowercase().as_str(),
-            "backward" | "reverse" | "1"
-        );
-    }
-    if cfg.color.is_some() {
-        next.select_static_color = 1;
-    }
+    LightingUpdate::try_from(cfg)?.apply(&mut next);
     Ok(next)
 }
 
 pub fn lighting_color(cfg: &LightingConfig) -> Result<Option<Rgb>> {
-    match &cfg.color {
-        Some(color) => Ok(Some(Rgb::parse(color)?)),
-        None => Ok(None),
-    }
+    cfg.color.as_deref().map(Rgb::parse).transpose()
 }
 
 #[cfg(test)]

@@ -271,19 +271,31 @@ impl<T: HidTransport> Keyboard<T> {
         target: LightingTarget,
         color: Rgb,
     ) -> Result<Vec<LightingBase>> {
+        self.apply_lighting(
+            target,
+            &crate::config::LightingUpdate {
+                color: Some(color),
+                on: Some(true),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn apply_lighting(
+        &mut self,
+        target: LightingTarget,
+        update: &crate::config::LightingUpdate,
+    ) -> Result<Vec<LightingBase>> {
         let areas = self.resolve_lighting_areas(target)?;
         let mut out = Vec::with_capacity(areas.len());
         for area in areas {
-            let mut palette = self.palette(area)?;
-            if palette.is_empty() {
-                palette = vec![Rgb::default(); PALETTE_LEN];
-            }
-            palette[0] = color;
-            self.set_palette(area, &palette)?;
             let mut base = self.lighting(area)?;
-            base.area = area.as_u8();
-            base.select_static_color = 1;
-            base.open = true;
+            update.apply(&mut base);
+            if let Some(color) = update.color {
+                let mut palette = self.palette(area)?;
+                palette[0] = color;
+                self.set_palette(area, &palette)?;
+            }
             self.set_lighting(&base)?;
             out.push(base);
         }
