@@ -10,6 +10,7 @@ const RETRIES: usize = 3;
 
 pub struct Keyboard<T: HidTransport> {
     transport: T,
+    areas: Option<Vec<LightingAreaInfo>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,10 +28,14 @@ pub struct DeviceStatus {
 
 impl<T: HidTransport> Keyboard<T> {
     pub fn new(transport: T) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            areas: None,
+        }
     }
 
     pub fn transport_mut(&mut self) -> &mut T {
+        self.areas = None;
         &mut self.transport
     }
 
@@ -60,51 +65,48 @@ impl<T: HidTransport> Keyboard<T> {
     /// Query `02 08 00` and return every lighting zone the firmware reports.
     /// If the query fails or returns nothing, probe areas 0–5 with a base read.
     pub fn lighting_areas(&mut self) -> Result<Vec<LightingAreaInfo>> {
-        match self
+        if let Some(areas) = &self.areas {
+            return Ok(areas.clone());
+        }
+        let areas = match self
             .request(encode_lighting_areas()?)
             .and_then(|packet| decode_lighting_areas(&packet))
         {
-            Ok(areas) if !areas.is_empty() => Ok(areas),
-            _ => self.probe_lighting_areas(),
-        }
+            Ok(areas) if !areas.is_empty() => areas,
+            _ => self.probe_lighting_areas()?,
+        };
+        self.areas = Some(areas.clone());
+        Ok(areas)
     }
 
     fn probe_lighting_areas(&mut self) -> Result<Vec<LightingAreaInfo>> {
         let mut areas = Vec::new();
         for index in 0..MAX_LIGHTING_AREAS {
             let area = LightingArea::from_u8(index)?;
-            if self.lighting(area).is_ok() {
-                areas.push(LightingAreaInfo {
+            match self.lighting(area) {
+                Ok(_) => areas.push(LightingAreaInfo {
                     index,
                     effect_count: 0,
                     rows: 0,
                     cols: 0,
-                });
-            } else if index == 0 {
-                return Err(Error::msg("keyboard did not report any lighting areas"));
-            } else {
-                break;
+                }),
+                Err(err) if index == 0 => return Err(err),
+                Err(_) => break,
             }
-        }
-        if areas.is_empty() {
-            return Err(Error::msg("keyboard did not report any lighting areas"));
         }
         Ok(areas)
     }
 
     pub fn resolve_lighting_areas(&mut self, target: LightingTarget) -> Result<Vec<LightingArea>> {
-        let detected = self.lighting_areas()?;
+        Self::select_areas(&self.lighting_areas()?, target)
+    }
+
+    fn select_areas(
+        detected: &[LightingAreaInfo],
+        target: LightingTarget,
+    ) -> Result<Vec<LightingArea>> {
         match target {
-            LightingTarget::All => {
-                let mut areas = Vec::new();
-                for info in detected {
-                    areas.push(info.area()?);
-                }
-                if areas.is_empty() {
-                    areas.push(LightingArea::Keyboard);
-                }
-                Ok(areas)
-            }
+            LightingTarget::All => detected.iter().map(LightingAreaInfo::area).collect(),
             LightingTarget::Area(area) => {
                 if detected.iter().any(|info| info.index == area.as_u8()) {
                     Ok(vec![area])
@@ -126,7 +128,7 @@ impl<T: HidTransport> Keyboard<T> {
 
     pub fn lighting_status(&mut self, target: LightingTarget) -> Result<Vec<LightingAreaStatus>> {
         let detected = self.lighting_areas()?;
-        let selected = self.resolve_lighting_areas(target)?;
+        let selected = Self::select_areas(&detected, target)?;
         let mut out = Vec::new();
         for area in selected {
             let info = detected
@@ -256,19 +258,31 @@ impl<T: HidTransport> Keyboard<T> {
         target: LightingTarget,
         color: Rgb,
     ) -> Result<Vec<LightingBase>> {
+        self.apply_lighting(
+            target,
+            &crate::config::LightingUpdate {
+                color: Some(color),
+                on: Some(true),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn apply_lighting(
+        &mut self,
+        target: LightingTarget,
+        update: &crate::config::LightingUpdate,
+    ) -> Result<Vec<LightingBase>> {
         let areas = self.resolve_lighting_areas(target)?;
         let mut out = Vec::with_capacity(areas.len());
         for area in areas {
-            let mut palette = self.palette(area)?;
-            if palette.is_empty() {
-                palette = vec![Rgb::default(); PALETTE_LEN];
-            }
-            palette[0] = color;
-            self.set_palette(area, &palette)?;
             let mut base = self.lighting(area)?;
-            base.area = area.as_u8();
-            base.select_static_color = 1;
-            base.open = true;
+            update.apply(&mut base);
+            if let Some(color) = update.color {
+                let mut palette = self.palette(area)?;
+                palette[0] = color;
+                self.set_palette(area, &palette)?;
+            }
             self.set_lighting(&base)?;
             out.push(base);
         }
@@ -316,24 +330,46 @@ impl<T: HidTransport> Keyboard<T> {
 
     pub fn set_performance(&mut self, row: u8, col: u8, perf: &Performance) -> Result<()> {
         let mut next = perf.clone();
-        if next.axis_v2_id == 0 || next.axis == 0 {
-            if let Ok(current) = self.performance(row, col) {
-                if next.axis == 0 {
-                    next.axis = current.axis;
-                }
-                if next.axis_v2_id == 0 {
-                    next.axis_v2_id = current.axis_v2_id;
-                }
-                if next.axis_range_max == 0 {
-                    next.axis_range_max = current.axis_range_max;
-                }
-                if next.axis_coefficient == 0 {
-                    next.axis_coefficient = current.axis_coefficient;
-                }
+        if next.axis_v2_id == 0
+            || next.axis == 0
+            || next.axis_range_max == 0
+            || next.axis_coefficient == 0
+        {
+            let current = self.performance(row, col)?;
+            if next.axis == 0 {
+                next.axis = current.axis;
+            }
+            if next.axis_v2_id == 0 {
+                next.axis_v2_id = current.axis_v2_id;
+            }
+            if next.axis_range_max == 0 {
+                next.axis_range_max = current.axis_range_max;
+            }
+            if next.axis_coefficient == 0 {
+                next.axis_coefficient = current.axis_coefficient;
             }
         }
         self.request(encode_performance_set(row, col, &next)?)?;
         Ok(())
+    }
+
+    // Interactive previews get one short attempt. Explicit operations still use
+    // the normal timeout and retries, including reads made before writes.
+    fn preview(&mut self, request: Packet) -> Result<Packet> {
+        self.transport
+            .transact(&request, Duration::from_millis(100))
+    }
+
+    pub(crate) fn preview_macro_count(&mut self) -> Result<u8> {
+        decode_macro_count(&self.preview(encode_macro_space()?)?)
+    }
+
+    pub(crate) fn preview_macro_mode(&mut self, id: u8) -> Result<MacroMode> {
+        decode_macro_mode(&self.preview(encode_macro_mode_get(id)?)?)
+    }
+
+    pub(crate) fn preview_performance(&mut self, row: u8, col: u8) -> Result<Performance> {
+        decode_performance(&self.preview(encode_performance_get(row, col)?)?)
     }
 
     pub fn macro_mode(&mut self, macro_id: u8) -> Result<MacroMode> {
@@ -346,23 +382,27 @@ impl<T: HidTransport> Keyboard<T> {
     }
 
     pub fn macro_actions(&mut self, macro_id: u8) -> Result<Vec<MacroAction>> {
-        let mut all = Vec::new();
-        let mut offset = 0u8;
-        loop {
-            let (_, _, page) =
-                decode_macro_page(&self.request(encode_macro_get(macro_id, offset)?)?)?;
-            if page.is_empty() {
-                break;
+        let mode = self.macro_mode(macro_id)?;
+        self.read_macro_actions(&mode)
+    }
+
+    pub fn read_macro_actions(&mut self, mode: &MacroMode) -> Result<Vec<MacroAction>> {
+        if !mode.valid {
+            return Ok(Vec::new());
+        }
+        let count = usize::from(mode.action_count);
+        validate_macro_length(count)?;
+        let mut all = Vec::with_capacity(count);
+        while all.len() < count {
+            let offset = all.len() as u8;
+            let packet = self.request(encode_macro_get(mode.macro_id, offset)?)?;
+            let n = (count - all.len()).min(15);
+            packet.require(4 + 4 * n)?;
+            let (_, _, page) = decode_macro_page(&packet)?;
+            if page.len() < n {
+                return Err(Error::InvalidPacket("incomplete macro page".into()));
             }
-            let n = page.len();
-            all.extend(page);
-            if n < 15 {
-                break;
-            }
-            offset = offset.saturating_add(15);
-            if offset > 200 {
-                break;
-            }
+            all.extend(page.into_iter().take(n));
         }
         Ok(all)
     }
@@ -374,19 +414,26 @@ impl<T: HidTransport> Keyboard<T> {
         mode: u8,
         repeat: u16,
     ) -> Result<()> {
-        let mut offset = 0usize;
-        while offset < actions.len() || offset == 0 {
-            let end = (offset + 15).min(actions.len());
-            let page = if actions.is_empty() {
-                &[]
-            } else {
-                &actions[offset..end]
-            };
-            self.request(encode_macro_set(macro_id, offset as u8, page)?)?;
-            if actions.is_empty() || end == actions.len() {
-                break;
-            }
-            offset = end;
+        validate_macro_length(actions.len())?;
+        // Validate every page before the first write. Zero is the page terminator.
+        if actions
+            .iter()
+            .any(|a| !a.press && a.delay_ms == 0 && a.keycode == 0)
+        {
+            return Err(Error::Config("empty macro action".into()));
+        }
+        let pages = (0..actions.len().max(1))
+            .step_by(15)
+            .map(|offset| {
+                encode_macro_set(
+                    macro_id,
+                    offset as u8,
+                    &actions[offset..actions.len().min(offset + 15)],
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for page in pages {
+            self.request(page)?;
         }
         self.set_macro_mode(&MacroMode {
             macro_id,
@@ -400,6 +447,7 @@ impl<T: HidTransport> Keyboard<T> {
 
     pub fn profile(&mut self) -> Result<u8> {
         let response = self.request(encode_config_get()?)?;
+        response.require(4)?;
         Ok(response.data[3])
     }
 
@@ -447,4 +495,14 @@ fn first_lighting(areas: Vec<LightingBase>) -> LightingBase {
         direction_forward: true,
         select_static_color: 0,
     })
+}
+
+// The wire offset addresses individual actions with one byte.
+fn validate_macro_length(count: usize) -> Result<()> {
+    if count > usize::from(u8::MAX) + 1 {
+        return Err(Error::Config(
+            "macro exceeds 256 addressable actions".into(),
+        ));
+    }
+    Ok(())
 }

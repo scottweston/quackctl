@@ -4,10 +4,10 @@ use quackctl::config::{
     load_app_config, load_full_config, parse_toml_file, FullConfig, KeymapConfig, LightingConfig,
     MacroFile, PerformanceFile,
 };
-use quackctl::daemon::{serve, state_from_config};
+use quackctl::daemon::{reconnecting_state, serve};
 use quackctl::hid::{format_device_line, list_candidates, list_known_vid_interfaces};
 use quackctl::protocol::commands::{
-    lighting_mode_name, parse_lighting_mode, LightingAreaStatus, LightingTarget, MacroAction, Rgb,
+    lighting_mode_name, parse_lighting_mode, LightingAreaStatus, LightingTarget, Rgb,
 };
 use quackctl::{open_keyboard, Keyboard};
 use std::path::PathBuf;
@@ -180,7 +180,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let app_cfg = load_app_config(cli.config.as_deref()).unwrap_or_default();
+    let app_cfg = load_app_config(cli.config.as_deref())?;
     let mock = cli.mock || app_cfg.device.mock;
 
     match cli.command {
@@ -249,8 +249,7 @@ async fn main() -> Result<()> {
             if let Some(token) = token {
                 daemon_cfg.token = Some(token);
             }
-            let kb = open_keyboard(mock)?;
-            let state = state_from_config(kb, &daemon_cfg);
+            let state = reconnecting_state(&daemon_cfg, move || open_keyboard(mock));
             serve(state, &daemon_cfg.bind).await?;
         }
     }
@@ -343,7 +342,19 @@ fn handle_keymap(
 ) -> Result<()> {
     match command {
         KeymapCmd::Dump { layer, rows } => {
-            let map = kb.keymap(layer, rows)?;
+            let mut map = KeymapConfig {
+                layer,
+                keys: Vec::new(),
+            };
+            for row in 0..rows {
+                for (col, keycode) in kb.keymap_row(layer, row)?.into_iter().enumerate() {
+                    map.keys.push(quackctl::config::KeyRemap {
+                        row,
+                        col: col as u8,
+                        keycode,
+                    });
+                }
+            }
             println!("{}", serde_json::to_string_pretty(&map)?);
         }
         KeymapCmd::Apply { path } => {
@@ -377,14 +388,13 @@ fn handle_macro(
     match command {
         MacroCmd::Dump { id } => {
             let mode = kb.macro_mode(id)?;
-            let actions = kb.macro_actions(id)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "mode": mode,
-                    "actions": actions,
-                }))?
-            );
+            let file = MacroFile {
+                id,
+                mode: mode.mode,
+                repeat: mode.repeat,
+                actions: kb.read_macro_actions(&mode)?,
+            };
+            println!("{}", serde_json::to_string_pretty(&file)?);
         }
         MacroCmd::Apply { path } => {
             let cfg: MacroFile = if path.extension().and_then(|s| s.to_str()) == Some("json") {
@@ -392,8 +402,7 @@ fn handle_macro(
             } else {
                 parse_toml_file(&path)?
             };
-            let actions: Vec<MacroAction> = cfg.actions.iter().map(Into::into).collect();
-            kb.set_macro(cfg.id, &actions, cfg.mode, cfg.repeat)?;
+            kb.set_macro(cfg.id, &cfg.actions, cfg.mode, cfg.repeat)?;
             println!("macro {} applied", cfg.id);
         }
     }
@@ -459,8 +468,7 @@ fn apply_full(kb: &mut Keyboard<Box<dyn quackctl::HidTransport>>, cfg: FullConfi
     }
     if let Some(macros) = cfg.macros {
         for mac in macros {
-            let actions: Vec<MacroAction> = mac.actions.iter().map(Into::into).collect();
-            kb.set_macro(mac.id, &actions, mac.mode, mac.repeat)?;
+            kb.set_macro(mac.id, &mac.actions, mac.mode, mac.repeat)?;
         }
     }
     if let Some(perf) = cfg.performance {
@@ -479,14 +487,33 @@ fn apply_lighting_file(
         Some(area) => LightingTarget::parse(area)?,
         None => LightingTarget::All,
     };
-    for area in kb.resolve_lighting_areas(target)? {
-        let current = kb.lighting(area)?;
-        let mut next = quackctl::config::apply_lighting_config(&current, cfg)?;
-        next.area = area.as_u8();
-        kb.set_lighting(&next)?;
+    let mut update = quackctl::config::LightingUpdate::try_from(cfg)?;
+    if update.color.is_some() {
+        update.on.get_or_insert(true);
     }
-    if let Some(color) = quackctl::config::lighting_color(cfg)? {
-        kb.set_color_on(target, color)?;
-    }
+    kb.apply_lighting(target, &update)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quackctl::protocol::LightingArea;
+    #[test]
+    fn file_color_respects_off_and_invalid_color_leaves_state_alone() {
+        let mut kb = open_keyboard(true).unwrap();
+        let mut cfg = LightingConfig {
+            on: Some(false),
+            color: Some("#102030".into()),
+            ..Default::default()
+        };
+        apply_lighting_file(&mut kb, &cfg).unwrap();
+        cfg.on = Some(true);
+        cfg.color = Some("invalid".into());
+        assert!(apply_lighting_file(&mut kb, &cfg).is_err());
+        for area in [LightingArea::Keyboard, LightingArea::Decorate1] {
+            assert!(!kb.lighting(area).unwrap().open);
+            assert_eq!(kb.palette(area).unwrap()[0].hex(), "#102030");
+        }
+    }
 }

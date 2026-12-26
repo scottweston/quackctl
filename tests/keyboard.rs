@@ -94,3 +94,87 @@ fn mock_keymap_macro_and_performance() {
     assert_eq!(read.mode, 1);
     assert!((read.actuation_mm - 1.2).abs() < 0.001);
 }
+
+#[test]
+fn macro_boundaries_and_preflight() {
+    let mut kb = Keyboard::new(MockTransport::new());
+    let mut actions = vec![
+        MacroAction {
+            press: true,
+            delay_ms: 4,
+            keycode: 5
+        };
+        257
+    ];
+    for (i, a) in actions.iter_mut().enumerate() {
+        a.delay_ms = i as u16;
+    }
+    for n in [256, 211, 31, 30, 16, 15, 1, 0] {
+        kb.set_macro(0, &actions[..n], 0, 1).unwrap();
+        assert_eq!(kb.macro_actions(0).unwrap(), actions[..n]);
+    }
+    kb.transport_mut().writes.clear();
+    assert!(kb.set_macro(0, &actions, 0, 1).is_err());
+    actions[16].delay_ms = 32768;
+    assert!(kb.set_macro(0, &actions[..17], 0, 1).is_err());
+    assert!(kb.transport_mut().writes.is_empty());
+}
+
+#[test]
+fn short_reads_and_stale_replies() {
+    use quackctl::{protocol::*, HidTransport};
+
+    assert!(decode_lighting_base(&Packet::from_bytes(&[5, 1]).unwrap()).is_err());
+    assert!(decode_lighting_areas(&Packet::from_bytes(&[2, 8, 0, 1]).unwrap()).is_err());
+    let mut mock = MockTransport::new();
+    mock.palettes[1][0] = Rgb::default();
+    mock.write_report(&encode_lighting_base_get(LightingArea::Keyboard).unwrap())
+        .unwrap();
+    mock.write_report(&encode_lighting_palette_get(LightingArea::Decorate1).unwrap())
+        .unwrap();
+    let mut kb = Keyboard::new(mock);
+    let base = kb.lighting(LightingArea::Decorate1).unwrap();
+    assert_eq!(base.area, 1);
+    assert!(base.open);
+}
+
+#[test]
+fn discovery_cached_per_connection() {
+    let mut kb = Keyboard::new(MockTransport::new());
+    kb.status().unwrap();
+    kb.status().unwrap();
+    assert_eq!(
+        kb.transport_mut()
+            .writes
+            .iter()
+            .filter(|p| p.matches(2, 8))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn missing_axis_read_prevents_write() {
+    use quackctl::{protocol::Packet, HidTransport, Result};
+    struct Disconnected;
+    impl HidTransport for Disconnected {
+        fn write_report(&mut self, p: &Packet) -> Result<()> {
+            assert!(p.matches(4, 1));
+            Ok(())
+        }
+        fn read_report(&mut self, _: std::time::Duration) -> Result<Option<Packet>> {
+            Ok(None)
+        }
+    }
+    assert!(Keyboard::new(Disconnected)
+        .set_performance(0, 0, &Performance::default())
+        .is_err());
+}
+
+#[test]
+fn macro_read_rejects_missing_actions() {
+    let mut mock = MockTransport::new();
+    mock.macro_modes[0].valid = true;
+    mock.macro_modes[0].action_count = 1;
+    assert!(Keyboard::new(mock).macro_actions(0).is_err());
+}

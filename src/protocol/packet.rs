@@ -10,12 +10,14 @@ pub const REPORT_ID: u8 = 0;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
     pub data: [u8; REPORT_LEN],
+    received: usize,
 }
 
 impl Packet {
     pub fn new() -> Self {
         Self {
             data: [0; REPORT_LEN],
+            received: REPORT_LEN,
         }
     }
 
@@ -29,7 +31,20 @@ impl Packet {
         let mut data = [0u8; REPORT_LEN];
         let n = bytes.len().min(REPORT_LEN);
         data[..n].copy_from_slice(&bytes[..n]);
-        Ok(Self { data })
+        Ok(Self { data, received: n })
+    }
+
+    pub fn require(&self, need: usize) -> Result<()> {
+        if self.received < need {
+            return Err(Error::ShortResponse {
+                got: self.received,
+                need,
+            });
+        }
+        Ok(())
+    }
+    pub fn payload(&self) -> &[u8] {
+        &self.data[..self.received]
     }
 
     pub fn encode(fields: &[u8]) -> Result<Self> {
@@ -57,7 +72,7 @@ impl Packet {
     }
 
     pub fn u16_le(&self, offset: usize) -> Result<u16> {
-        if offset + 1 >= REPORT_LEN {
+        if offset >= self.received.saturating_sub(1) {
             return Err(Error::InvalidPacket(format!(
                 "u16 read past end at offset {offset}"
             )));

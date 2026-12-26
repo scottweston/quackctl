@@ -282,7 +282,7 @@ pub struct Rgb {
 impl Rgb {
     pub fn parse(text: &str) -> Result<Self> {
         let t = text.trim().trim_start_matches('#');
-        if t.len() == 6 {
+        if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
             let r = u8::from_str_radix(&t[0..2], 16)
                 .map_err(|_| Error::Config(format!("invalid color '{text}'")))?;
             let g = u8::from_str_radix(&t[2..4], 16)
@@ -584,7 +584,7 @@ pub fn encode_key_row_set(layer: u8, row: u8, keycodes: &[u16]) -> Result<Packet
 }
 
 pub fn decode_key_row(packet: &Packet) -> Result<(u8, u8, Vec<u16>)> {
-    expect(packet, CAT_LAYOUT, LAYOUT_GET_ROW, 4)?;
+    expect(packet, CAT_LAYOUT, LAYOUT_GET_ROW, 4 + MATRIX_COLS * 2)?;
     let mut codes = Vec::with_capacity(MATRIX_COLS);
     for i in 0..MATRIX_COLS {
         let off = 4 + i * 2;
@@ -611,6 +611,7 @@ pub fn decode_layout_style(packet: &Packet, row: u8) -> Result<Vec<KeyStyle>> {
     if packet.data[2] == 0xFF {
         return Ok(Vec::new());
     }
+    packet.require(3 + MATRIX_COLS * 2)?;
     let mut keys = Vec::new();
     for col in 0..MATRIX_COLS {
         let off = 3 + col * 2;
@@ -726,7 +727,7 @@ pub fn decode_macro_page(packet: &Packet) -> Result<(u8, u8, Vec<MacroAction>)> 
     expect(packet, CAT_MACRO, MACRO_GET, 4)?;
     let mut actions = Vec::new();
     let mut off = 4;
-    while off + 3 < 64 {
+    while off + 3 < packet.payload().len() {
         let packed = u32::from_le_bytes([
             packet.data[off],
             packet.data[off + 1],
@@ -798,6 +799,7 @@ pub fn decode_lighting_areas(packet: &Packet) -> Result<Vec<LightingAreaInfo>> {
             "lighting area count {total} does not fit in a HID report"
         )));
     }
+    packet.require(need)?;
     let mut areas = Vec::with_capacity(total);
     for i in 0..total {
         let off = 4 + i * 4;
@@ -815,6 +817,11 @@ pub fn encode_macro_space() -> Result<Packet> {
     Packet::encode(&[CAT_GLOBAL, G_MACRO_SPACE, 0])
 }
 
+pub fn decode_macro_count(packet: &Packet) -> Result<u8> {
+    expect(packet, CAT_GLOBAL, G_MACRO_SPACE, 4)?;
+    Ok(packet.data[3])
+}
+
 pub fn encode_system_get() -> Result<Packet> {
     Packet::encode(&[CAT_GLOBAL, G_SYSTEM, RW_READ])
 }
@@ -824,12 +831,7 @@ pub fn encode_rate_get() -> Result<Packet> {
 }
 
 fn expect(packet: &Packet, category: u8, command: u8, min_len: usize) -> Result<()> {
-    if packet.data.len() < min_len {
-        return Err(Error::ShortResponse {
-            got: packet.data.len(),
-            need: min_len,
-        });
-    }
+    packet.require(min_len)?;
     if !packet.matches(category, command) {
         return Err(Error::UnexpectedResponse {
             expected_category: category,
@@ -1065,4 +1067,10 @@ mod tests {
         assert!((keys[0].y - 5.25).abs() < f32::EPSILON);
         assert_eq!(keys[0].size, 9);
     }
+}
+
+#[test]
+fn color_syntax() {
+    assert!(Rgb::parse("1é234").is_err());
+    assert_eq!(Rgb::parse("10,0,0").unwrap().r, 10);
 }

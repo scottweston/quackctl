@@ -1,4 +1,4 @@
-use crate::config::DaemonConfig;
+use crate::config::{DaemonConfig, LightingConfig, LightingUpdate};
 use crate::error::Result;
 use crate::hid::HidTransport;
 use crate::keyboard::Keyboard;
@@ -11,11 +11,59 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+type Device = Keyboard<Box<dyn HidTransport>>;
+type Connector = Box<dyn Fn() -> Result<Device> + Send>;
+
+struct Connection {
+    device: Option<Device>,
+    connect: Option<Connector>,
+}
+
+impl AppState {
+    // Wait asynchronously for exclusive access. Only the blocking pool touches HID.
+    async fn run<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Device) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let mut connection = self.connection.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            if connection.device.is_none() {
+                let open = connection
+                    .connect
+                    .as_ref()
+                    .ok_or(crate::Error::DeviceNotFound)?;
+                connection.device = Some(open()?);
+            }
+            let device = connection
+                .device
+                .as_mut()
+                .ok_or(crate::Error::DeviceNotFound)?;
+            let result = op(device);
+            // Reopen on the next request. Replaying a partially completed update is unsafe.
+            if connection.connect.is_some()
+                && matches!(
+                    result,
+                    Err(crate::Error::Hid(_)
+                        | crate::Error::Timeout { .. }
+                        | crate::Error::DeviceNotFound
+                        | crate::Error::Io(_))
+                )
+            {
+                connection.device = None;
+            }
+            result
+        })
+        .await
+        .map_err(|err| crate::Error::msg(err.to_string()))?
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
-    pub keyboard: Arc<Mutex<Keyboard<Box<dyn HidTransport>>>>,
+    connection: Arc<Mutex<Connection>>,
     pub token: Option<String>,
 }
 
@@ -104,7 +152,23 @@ pub fn state_from_config(
     cfg: &DaemonConfig,
 ) -> AppState {
     AppState {
-        keyboard: Arc::new(Mutex::new(keyboard)),
+        connection: Arc::new(Mutex::new(Connection {
+            device: Some(keyboard),
+            connect: None,
+        })),
+        token: cfg.token.clone().filter(|t| !t.is_empty()),
+    }
+}
+
+pub fn reconnecting_state(
+    cfg: &DaemonConfig,
+    connect: impl Fn() -> Result<Device> + Send + 'static,
+) -> AppState {
+    AppState {
+        connection: Arc::new(Mutex::new(Connection {
+            device: None,
+            connect: Some(Box::new(connect)),
+        })),
         token: cfg.token.clone().filter(|t| !t.is_empty()),
     }
 }
@@ -159,10 +223,7 @@ async fn status(
         Ok(target) => target,
         Err(response) => return response,
     };
-    let result = {
-        let mut kb = state.keyboard.lock().expect("keyboard mutex");
-        kb.lighting_status(target)
-    };
+    let result = state.run(move |kb| kb.lighting_status(target)).await;
     match result {
         Ok(areas) => {
             let primary = areas
@@ -181,6 +242,7 @@ async fn status(
             })
             .into_response()
         }
+        Err(crate::Error::Config(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
         Err(err) => Json(StatusResponse {
             connected: false,
             lighting_on: None,
@@ -204,9 +266,10 @@ async fn lighting_on(
         Ok(target) => target,
         Err(response) => return response,
     };
-    mutate_lighting(state, headers, |kb| {
+    mutate_lighting(state, headers, move |kb| {
         kb.set_lighting_open_on(target, true).map(|_| ())
     })
+    .await
 }
 
 async fn lighting_off(
@@ -218,9 +281,10 @@ async fn lighting_off(
         Ok(target) => target,
         Err(response) => return response,
     };
-    mutate_lighting(state, headers, |kb| {
+    mutate_lighting(state, headers, move |kb| {
         kb.set_lighting_open_on(target, false).map(|_| ())
     })
+    .await
 }
 
 async fn lighting_brightness(
@@ -233,9 +297,10 @@ async fn lighting_brightness(
         Ok(target) => target,
         Err(response) => return response,
     };
-    mutate_lighting(state, headers, |kb| {
+    mutate_lighting(state, headers, move |kb| {
         kb.set_brightness_on(target, body.brightness).map(|_| ())
     })
+    .await
 }
 
 async fn lighting_mode(
@@ -249,9 +314,12 @@ async fn lighting_mode(
         Err(response) => return response,
     };
     match parse_lighting_mode(&body.mode) {
-        Ok(mode) => mutate_lighting(state, headers, |kb| {
-            kb.set_lighting_mode_on(target, mode).map(|_| ())
-        }),
+        Ok(mode) => {
+            mutate_lighting(state, headers, move |kb| {
+                kb.set_lighting_mode_on(target, mode).map(|_| ())
+            })
+            .await
+        }
         Err(err) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
     }
 }
@@ -267,9 +335,12 @@ async fn lighting_color(
         Err(response) => return response,
     };
     match Rgb::parse(&body.color) {
-        Ok(color) => mutate_lighting(state, headers, |kb| {
-            kb.set_color_on(target, color).map(|_| ())
-        }),
+        Ok(color) => {
+            mutate_lighting(state, headers, move |kb| {
+                kb.set_color_on(target, color).map(|_| ())
+            })
+            .await
+        }
         Err(err) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
     }
 }
@@ -284,9 +355,10 @@ async fn lighting_speed(
         Ok(target) => target,
         Err(response) => return response,
     };
-    mutate_lighting(state, headers, |kb| {
+    mutate_lighting(state, headers, move |kb| {
         kb.set_lighting_speed_on(target, body.speed).map(|_| ())
     })
+    .await
 }
 
 async fn lighting_set(
@@ -302,43 +374,39 @@ async fn lighting_set(
         Ok(target) => target,
         Err(response) => return response,
     };
-    let result = (|| -> Result<()> {
-        let mut kb = state.keyboard.lock().expect("keyboard mutex");
-        if let Some(on) = body.on {
-            kb.set_lighting_open_on(target, on)?;
-        }
-        if let Some(brightness) = body.brightness {
-            kb.set_brightness_on(target, brightness)?;
-        }
-        if let Some(mode) = &body.mode {
-            kb.set_lighting_mode_on(target, parse_lighting_mode(mode)?)?;
-        }
-        if let Some(speed) = body.speed {
-            kb.set_lighting_speed_on(target, speed)?;
-        }
-        if let Some(color) = &body.color {
-            kb.set_color_on(target, Rgb::parse(color)?)?;
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (StatusCode::BAD_GATEWAY, err.to_string()).into_response(),
+    let cfg = LightingConfig {
+        on: body.on,
+        brightness: body.brightness,
+        mode: body.mode,
+        speed: body.speed,
+        color: body.color,
+        ..Default::default()
+    };
+    let mut update = match LightingUpdate::try_from(&cfg) {
+        Ok(update) => update,
+        Err(err) => return (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
+    };
+    if update.brightness.is_some_and(|v| v > 0) || update.mode.is_some() || update.color.is_some() {
+        update.on.get_or_insert(true);
     }
+    if update.on.is_none() && update.brightness.is_none() && update.speed.is_none() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    mutate_lighting(state, headers, move |kb| {
+        kb.apply_lighting(target, &update).map(|_| ())
+    })
+    .await
 }
 
-fn mutate_lighting<F>(state: AppState, headers: HeaderMap, f: F) -> Response
+async fn mutate_lighting<F>(state: AppState, headers: HeaderMap, f: F) -> Response
 where
-    F: FnOnce(&mut Keyboard<Box<dyn HidTransport>>) -> Result<()>,
+    F: FnOnce(&mut Device) -> Result<()> + Send + 'static,
 {
     if let Err(code) = authorize(&state, &headers) {
         return code.into_response();
     }
-    let result = {
-        let mut kb = state.keyboard.lock().expect("keyboard mutex");
-        f(&mut kb)
-    };
-    match result {
+    match state.run(f).await {
+        Err(crate::Error::Config(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => (StatusCode::BAD_GATEWAY, err.to_string()).into_response(),
     }

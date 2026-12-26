@@ -109,7 +109,7 @@ Confirmed from the HID service class in `index-CSDd6r4j.js`:
 | Distances | millimetres × 1000 (micrometres), stored as `u16` LE |
 | Checksum | **none** in the packer. Bytes after the payload stay `0`. The firmware can still return status `252` (`ChecksumError`) for some categories |
 | Timeout / retries | 1000 ms, up to 3 attempts |
-| Response matching | JS waits for the next input report; `quackctl` additionally requires the response to echo category and command |
+| Response matching | JS waits for the next input report; `quackctl` additionally requires the response to echo category and command. Lighting, keymap row, performance and macro reads also check the returned selectors |
 
 On Linux hidraw / `hidapi`, writes prepend the report ID, so the host write is
 65 bytes: `[0x00, 64-byte payload]`. Reads may or may not include that ID byte
@@ -326,6 +326,10 @@ use that range.
 | `07 02 id valid actLo actHi repLo repHi mode` | write mode |
 | `07 03 id offset` | read up to 15 actions |
 | `07 04 id offset <actions>` | write a page of actions |
+
+Reads use the mode's action count and request up to 15 actions per page.
+The one-byte action offset limits quackctl to 256 addressable actions.
+Actual device capacity and selector echoing still need hardware confirmation.
 
 Each action is a `u32` LE:
 

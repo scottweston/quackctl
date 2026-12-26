@@ -43,3 +43,44 @@ fn info_includes_detected_lighting_areas() {
     assert!(stdout.contains("decorative1"), "{stdout}");
     assert!(stdout.contains("Main Keyboard"), "{stdout}");
 }
+
+#[test]
+fn explicit_config_errors_stop_startup() {
+    for path in ["no-such-config.toml", "README.md"] {
+        assert!(!quackctl()
+            .args(["--mock", "--config", path, "info"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+}
+
+#[test]
+fn dumps_can_be_applied() {
+    for (command, args) in [("keymap", vec!["--layer", "2"]), ("macro", vec!["1"])] {
+        let dump = quackctl()
+            .args(["--mock", command, "dump"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(dump.status.success());
+        let json: serde_json::Value = serde_json::from_slice(&dump.stdout).unwrap();
+        if command == "keymap" {
+            assert_eq!(json["layer"], 2);
+            assert!(!json["keys"].as_array().unwrap().is_empty());
+        } else {
+            assert_eq!(json["id"], 1);
+        }
+        let path =
+            std::env::temp_dir().join(format!("quackctl-{}-{command}.json", std::process::id()));
+        std::fs::write(&path, dump.stdout).unwrap();
+        let applied = quackctl()
+            .args(["--mock", command, "apply"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(applied.status.success(), "{applied:?}");
+    }
+}
